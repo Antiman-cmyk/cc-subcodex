@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, InstructionFile } from 'claude-code'
 
 import { CONTEXT_KEYS, CONTEXT_TABLES, OWN_CODEX_HOME } from './config'
+import { folderList, homeOf, hostRun, isAbsolute, isWindows } from './host'
 import type { Codex, Settings } from './types'
 
 let found: Codex | undefined
@@ -10,22 +11,20 @@ let found: Codex | undefined
 export async function findCodex($: EngineInterface): Promise<Codex> {
   if (found !== undefined) return found
   let bin = 'codex'
-  const home = (await $.env.get('HOME')) ?? ''
-  const defaults: Settings = { model: undefined, effort: undefined }
+  const home = await homeOf($)
+  let settings = defaultsOf('')
   const models: string[] = []
-  let hasApprovalPolicy = false
+  let isHostMissing = false
   try {
-    // The login shell's PATH; the last line, as a login shell may print first.
+    // Where `codex` is (`find`): the last line, as a login shell may print first.
     const shell = (await $.env.get('SHELL')) ?? '/bin/sh'
-    const asked = await $.process.run([shell, '-lc', 'command -v codex']).catch(() => undefined)
-    const path = asked?.stdout.trim().split('\n').pop() ?? ''
-    if (path.startsWith('/')) bin = path
-    // Top-level keys: the text before the first table header.
-    const config = await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`)
-    const top = config.split(/^\[/m)[0] ?? ''
-    defaults.model = /^model\s*=\s*"([^"]+)"/m.exec(top)?.[1]
-    defaults.effort = /^model_reasoning_effort\s*=\s*"([^"]+)"/m.exec(top)?.[1]
-    hasApprovalPolicy = /^approval_policy\s*=/m.test(top)
+    const asked = await hostRun($, 'find', [shell]).catch((error: unknown) => {
+      isHostMissing = isWindows($) && /\bENOENT\b/.test(String(error))
+      return undefined
+    })
+    const path = asked?.stdout.trim().split('\n').pop()?.trim() ?? ''
+    if (isAbsolute(path)) bin = path
+    settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`))
     // The models Codex lists, from its cache.
     const cache = JSON.parse(
       await $.fs.read(`${home}/${OWN_CODEX_HOME}/models_cache.json`),
@@ -37,7 +36,7 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
     }
   } catch {
   }
-  found = { bin, home, defaults, models, hasApprovalPolicy }
+  found = { bin, home, ...settings, models, isHostMissing }
   return found
 }
 
@@ -64,9 +63,96 @@ export async function loginOf(
 }
 
 /** How many more brackets and braces a line opens than it closes, outside strings and comments. */
-export function depthOf(text: string): number {
+function depthOf(text: string): number {
   const bare = text.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*/, '')
   return (bare.match(/[[{]/g)?.length ?? 0) - (bare.match(/[\]}]/g)?.length ?? 0)
+}
+
+/** One part of a dotted TOML key: bare, or quoted. */
+const KEY_PART = String.raw`(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')`
+
+/** A key at the start of a TOML line, and what follows its `=`. */
+const KEY = new RegExp(String.raw`^\s*(${KEY_PART}(?:\s*\.\s*${KEY_PART})*)\s*=\s*(.*)$`)
+
+/** A TOML name without its quotes and spaces: `projects."/a b"` is `projects./ab`. */
+const bare = (name: string): string => name.replace(/["'\s]/g, '')
+
+/** The first part of a dotted TOML name. */
+const headOf = (name: string): string => name.split('.')[0] ?? ''
+
+/** One line of a TOML text, with the lines of a value it starts that spans lines. */
+type Statement = {
+  lines: string[]
+  /** The table it is in, or the table a header opens, its parts joined by dots; '' before the first header. */
+  table: string
+  /** The key it sets, its dotted parts joined; undefined for a header and a line without a key. */
+  key: string | undefined
+  /** What follows the key's `=` on its first line. */
+  value: string
+}
+
+/** A TOML text, line by line; a value that spans lines is part of the statement it starts. */
+function statementsOf(toml: string): Statement[] {
+  const all: Statement[] = []
+  let table = ''
+  /** What ends a value that spans lines: closing quotes, or bracket depth. */
+  let closing: string | undefined
+  let depth = 0
+  for (const line of toml.split('\n')) {
+    if (closing !== undefined || depth > 0) {
+      all[all.length - 1]?.lines.push(line)
+      if (closing === undefined) depth += depthOf(line)
+      else if (line.includes(closing)) closing = undefined
+      continue
+    }
+    const header = /^\s*\[\[?\s*([^\]]+?)\s*\]/.exec(line)
+    if (header !== null) table = bare(header[1] ?? '')
+    const key = header === null ? KEY.exec(line) : null
+    const value = key?.[2] ?? ''
+    all.push({ lines: [line], table, key: key === null ? undefined : bare(key[1] ?? ''), value })
+    const quote = value.startsWith('"""') ? '"""' : value.startsWith("'''") ? "'''" : undefined
+    if (quote !== undefined && !value.slice(3).includes(quote)) closing = quote
+    else if (/^[[{]/.test(value)) depth = Math.max(0, depthOf(value))
+  }
+  return all
+}
+
+/** The values a TOML text sets, by name with their table (`table.key`), as written on the key's line; the first of each. */
+function valuesOf(toml: string): Map<string, string> {
+  const values = new Map<string, string>()
+  for (const { table, key, value } of statementsOf(toml)) {
+    const name = key === undefined ? undefined : table === '' ? key : `${table}.${key}`
+    if (name !== undefined && !values.has(name)) values.set(name, value)
+  }
+  return values
+}
+
+/** The table of a Codex config's active profile (`profile`), as `profiles.<name>.`; undefined without one. */
+function profileOf(values: Map<string, string>): string | undefined {
+  const profile = textOf(values.get('profile'))
+  return profile === undefined ? undefined : `profiles.${bare(profile)}.`
+}
+
+/** A string value written on one line, without its quotes; undefined for any other value. */
+function textOf(value: string | undefined): string | undefined {
+  const found = /^(?:"([^"]+)"|'([^']+)')/.exec(value ?? '')
+  return found?.[1] ?? found?.[2]
+}
+
+/**
+ * The model and effort a Codex config sets, and whether it sets an approval
+ * policy: each as its active profile sets it, else as set before its first
+ * header.
+ */
+export function defaultsOf(config: string): { defaults: Settings; hasApprovalPolicy: boolean } {
+  const values = valuesOf(config)
+  const profile = profileOf(values)
+  const setting = (name: string): string | undefined =>
+    (profile === undefined ? undefined : values.get(`${profile}${name}`)) ?? values.get(name)
+  return {
+    defaults: { model: textOf(setting('model')), effort: textOf(setting('model_reasoning_effort')) },
+    hasApprovalPolicy: setting('approval_policy') !== undefined,
+  }
 }
 
 /**
@@ -74,39 +160,45 @@ export function depthOf(text: string): number {
  * including ones set before the first header, inline or dotted.
  */
 export function ownConfig(text: string): string {
-  const kept: string[] = []
-  let isTop = true
-  let isDropping = false
-  /** What ends a left-out value that spans lines: closing quotes, or bracket depth. */
-  let closing: string | undefined
-  let depth = 0
-  for (const line of text.split('\n')) {
-    if (closing !== undefined) {
-      if (line.includes(closing)) closing = undefined
-      continue
-    }
-    if (depth > 0) {
-      depth += depthOf(line)
-      continue
-    }
-    const header = /^\s*\[\[?\s*["']?([A-Za-z0-9_-]+)/.exec(line)
-    if (header !== null) {
-      isTop = false
-      isDropping = CONTEXT_TABLES.includes(header[1] ?? '')
-    }
-    if (isDropping) continue
-    const key = isTop ? /^\s*["']?([A-Za-z0-9_-]+)["']?\s*(\.[^=]*)?=\s*(.*)$/.exec(line) : null
-    const name = key?.[1] ?? ''
-    if (key !== null && (CONTEXT_TABLES.includes(name) || (key[2] === undefined && CONTEXT_KEYS.includes(name)))) {
-      const value = key[3] ?? ''
-      const quote = value.startsWith('"""') ? '"""' : value.startsWith("'''") ? "'''" : undefined
-      if (quote !== undefined && !value.slice(3).includes(quote)) closing = quote
-      else if (/^[[{]/.test(value)) depth = Math.max(0, depthOf(value))
-      continue
-    }
-    kept.push(line)
-  }
-  return kept.join('\n')
+  const isContext = ({ table, key }: Statement): boolean =>
+    table !== ''
+      ? CONTEXT_TABLES.includes(headOf(table))
+      : key !== undefined && (CONTEXT_TABLES.includes(headOf(key)) || CONTEXT_KEYS.includes(key))
+  return statementsOf(text)
+    .filter(statement => !isContext(statement))
+    .flatMap(statement => statement.lines)
+    .join('\n')
+}
+
+/**
+ * The keys a TOML text sets, each with the table it is in (`table.key`, dotted
+ * keys joined), and those of an inline table on one line or several; no other
+ * value is read for keys.
+ */
+export function keysOf(toml: string): string[] {
+  return statementsOf(toml).flatMap(({ lines, table, key, value }) => {
+    if (key === undefined) return []
+    const name = table === '' ? key : `${table}.${key}`
+    // An inline table: `windows = { sandbox = "mxc" }`.
+    const inline = value.startsWith('{') ? [value, ...lines.slice(1)].join('\n') : ''
+    const inner = (inline.match(/[{,]\s*([A-Za-z0-9_-]+)\s*=/g) ?? []).map(found => `${name}.${bare(found.replace(/^[{,]|=$/g, ''))}`)
+    return [name, ...inner]
+  })
+}
+
+/**
+ * What Codex's server is also started with: on Windows, where the person's
+ * Codex config chooses neither `features.prefer_mxc` nor `windows.sandbox`,
+ * at its top or in its active profile (`profile`), Codex prefers its MXC
+ * sandbox, and says nothing of the feature being under development.
+ */
+export function sandboxChoice($: EngineInterface, config: string): string[] {
+  if (!isWindows($)) return []
+  const keys = keysOf(config)
+  const profile = profileOf(valuesOf(config))
+  const scopes = profile === undefined ? [''] : ['', profile]
+  if (scopes.some(scope => keys.includes(`${scope}features.prefer_mxc`) || keys.includes(`${scope}windows.sandbox`))) return []
+  return ['-c', 'features.prefer_mxc=true', '-c', 'suppress_unstable_features_warning=true']
 }
 
 /** Which plugins the settings turn on or off (`enabledPlugins`): the person's, then the project's, then the local ones. */
@@ -151,8 +243,7 @@ export async function skillRoots(
   } catch {
     // No plugins on record.
   }
-  const dirs = (await $.env.get('CLAUDE_CODE_PLUGIN_DIRS')) ?? ''
-  for (const dir of dirs.split(':')) if (dir.trim() !== '') roots.push(`${dir.trim().replace(/\/$/, '')}/skills`)
+  for (const dir of folderList($, (await $.env.get('CLAUDE_CODE_PLUGIN_DIRS')) ?? '')) roots.push(`${dir}/skills`)
   const there: string[] = []
   for (const root of new Set(roots)) {
     if (await $.fs.exists(root).catch(() => false)) there.push(root)

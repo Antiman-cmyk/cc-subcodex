@@ -7,13 +7,21 @@ import json
 import os
 import random
 import re
-import threading
 import time
 
-from ..harness import CODEX, Case, case, claude, codex_task, codex_threads, only_synthetic_at_no_cost, running, until_running, watch
-from ..mocks import agent_id, answer, call, latest, results, run, say, use
+from .. import host
+from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, only_synthetic_at_no_cost, running,
+                       until_running, usage_links)
+from ..mocks import agent_id, answer, call, latest, results, run, say, sh, use
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
+
+
+def _kill(seconds: float, seen: Watch) -> dict:
+    """When a session is killed outright: so many seconds in, or on Windows 2 seconds after Codex's command was seen."""
+    if not host.WINDOWS:
+        return {'kill_after': seconds}
+    return {'kill_when': lambda: seen.at is not None and time.time() - seen.at >= 2}
 
 
 def _recall(word: str):
@@ -53,6 +61,12 @@ def _stop_steps(seconds: int) -> list:
     return [call('Bash', command=until_running(f'sleep {seconds}'), timeout=120000), *_stop()]
 
 
+def _waited(s, seconds: int) -> bool:
+    """Whether the main session's wait (`_stop_steps`) ended with Codex's command running: it fails otherwise."""
+    return any(call['name'] == 'Bash' and call['input'].get('command') == until_running(f'sleep {seconds}') and call['error'] is False
+               for call in s.main)
+
+
 def _stop() -> list:
     """The main session stops the agent, and waits for it to have stopped before it messages it again."""
     return [call('ToolSearch', query='select:TaskStop', max_results=1),
@@ -64,41 +78,39 @@ def _stop() -> list:
 def stop_auto(c: Case):
     c.plain()
     seconds = 4000 + random.randrange(1000)
-    seen, stop = {'seen': False}, threading.Event()
-    threading.Thread(target=watch, args=(f'sleep {seconds}', seen, stop), daemon=True).start()
     main = [codex_task(f'Run sleep {seconds} and then say done.', background=True), *_stop_steps(seconds), say('STOPPED')]
     s = claude(c, main, [[run(f'sleep {seconds}')], answer('done')], mode='auto')
-    stop.set()
-    c.check(seen['seen'], 'Codex really started the long command')
+    c.check(_waited(s, seconds), 'Codex really started the long command')
     c.check(any(call['name'] == 'TaskStop' for call in s.main), 'the main session stopped the agent')
-    time.sleep(3)
-    c.check(not running(f'sleep {seconds}'), "after the stop, Codex's command is gone")
+    c.check(gone(f'sleep {seconds}', 3), "after the stop, Codex's command is gone")
     # Either the mod's interrupt or the engine's stop ends the server.
-    c.check(re.search(r'Codex interrupted|/bin/sh stopped: the op was aborted', s.log), "Codex's server was stopped with the agent")
+    c.check(re.search(r'Codex interrupted|(/bin/sh|pwsh\.exe) stopped: the op was aborted', s.log), "Codex's server was stopped with the agent")
 
 
 @case
 def killed_session(c: Case):
     c.plain()
     seconds = 5000 + random.randrange(1000)
-    seen, stop = {'seen': False}, threading.Event()
-    threading.Thread(target=watch, args=(f'sleep {seconds}', seen, stop), daemon=True).start()
-    claude(c, [codex_task(f'Run sleep {seconds} and then say done.')], [[run(f'sleep {seconds}')], answer('done')], kill_after=15)
-    stop.set()
-    c.check(seen['seen'], 'Codex really started the long command')
-    time.sleep(8)
-    c.check(not running(f'sleep {seconds}'), "the session's process killed outright: Codex's command does not live on")
+    seen = Watch(f'sleep {seconds}')
+    claude(c, [codex_task(f'Run sleep {seconds} and then say done.')], [[run(f'sleep {seconds}')], answer('done')], **_kill(15, seen))
+    seen.stop()
+    c.check(seen.at is not None, 'Codex really started the long command')
+    c.check(gone(f'sleep {seconds}', 8), "the session's process killed outright: Codex's command does not live on")
+    links = usage_links(c)
+    c.check(links and all(os.path.exists(link) for link in links), f"the agent's Codex session was linked for usage tools as its turn began ({len(links)})")
 
 
 @case
 def worktree_default(c: Case):
     c.git()
-    codex = [[run('echo hi > made-in-worktree.txt')], [run('pwd')], answer('I worked in the worktree.')]
+    # The current folder, printed whole (PowerShell's `pwd` is a table that cuts a long path short).
+    here = sh('pwd', '(Get-Location).Path')
+    codex = [[run('echo hi > made-in-worktree.txt')], [run(here)], answer('I worked in the worktree.')]
     s = claude(c, [codex_task('Create made-in-worktree.txt here, then print the current folder.', isolation='worktree')], codex)
     c.check(not os.path.exists(f'{c.folder}/made-in-worktree.txt'), 'the main checkout is untouched')
     made = glob.glob(f'{c.folder}/.claude/worktrees/*/made-in-worktree.txt')
     c.check(made, "Codex worked in the agent's own worktree: the file is there")
-    c.check(any('/worktrees/' in call['text'] for call in s.calls('Bash') if 'pwd' in str(call['input'].get('command'))), "Codex's own `pwd` says so")
+    c.check(any(re.search(r'[\\/]worktrees[\\/]', call['text']) for call in s.calls(COMMAND_ROW) if here in str(call['input'].get('command'))), "Codex's own `pwd` says so")
 
 
 @case
@@ -110,7 +122,7 @@ def parallel_default(c: Case):
     codex = {a: [[run(f'echo {a}')], answer(f'It printed {a}.')], b: [[run(f'echo {b}')], answer(f'It printed {b}.')]}
     s = claude(c, main, codex)
     c.check(len(s.agents) == 2, f'two Codex agents ran ({len(s.agents)} found)')
-    outputs = [' '.join(call['text'] for call in s.calls('Bash', rows)) for rows in s.agents]
+    outputs = [' '.join(call['text'] for call in s.calls(COMMAND_ROW, rows)) for rows in s.agents]
     c.check(sorted((a in o, b in o) for o in outputs) == [(False, True), (True, False)], "each agent's rows hold its own command's output and not the other's")
     c.check(a in s.result and b in s.result, 'both results reached the main session')
     c.check(len({t['id'] for t in codex_threads(c) if t['source'] == 'vscode'}) == 2, 'each ran on a Codex thread of its own')
@@ -121,13 +133,10 @@ def stop_then_continue(c: Case):
     c.plain()
     word = f'OTTER-{random.randrange(1000, 9999)}'
     seconds = 6000 + random.randrange(1000)
-    seen, stop = {'seen': False}, threading.Event()
-    threading.Thread(target=watch, args=(f'sleep {seconds}', seen, stop), daemon=True).start()
     main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True),
             *_stop_steps(seconds), *_ask_again(FORGET)]
     s = claude(c, main, [[run(f'sleep {seconds}')], _recall(word)], mode='auto')
-    stop.set()
-    c.check(seen['seen'], 'Codex really started the long command before it was stopped')
+    c.check(_waited(s, seconds), 'Codex really started the long command before it was stopped')
     c.check(any(call['name'] == 'TaskStop' for call in s.main), 'the main session stopped the agent')
     c.check(not running(f'sleep {seconds}'), "the stopped turn's command is gone")
     c.check(s.traced('Codex turn 2'), 'the message after the stop started a new Codex turn')
@@ -161,8 +170,11 @@ def killed_then_continue(c: Case):
     seconds = 7000 + random.randrange(1000)
     main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True),
             call('Bash', command='sleep 120', timeout=150000)]
-    first = claude(c, main, [[run(f'sleep {seconds}')]], mode='auto', kill_after=20)
+    seen = Watch(f'sleep {seconds}')
+    first = claude(c, main, [[run(f'sleep {seconds}')]], mode='auto', **_kill(20, seen))
+    seen.stop()
     c.check(first.id, 'the first session started')
+    c.check(seen.at is not None, 'Codex really started the long command before the session was killed')
     time.sleep(5)
     c.check(not running(f'sleep {seconds}'), "killed outright mid-turn: Codex's command does not live on")
     second = claude(c, _ask_again(FORGET), [_recall(word)], mode='auto', resume=first.id)

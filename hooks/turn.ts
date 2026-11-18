@@ -4,24 +4,29 @@ import { REVIEW_CHANGES, merged, remember, untaken } from './agents'
 import { closeConn, isAbort, openConn, readMessage, request, send } from './app-server'
 import { CODEX_BRIEF, MESSAGE, RESULT, claudeName, toolsFor } from './bridge'
 import { claudeInstructions, findCodex, loginOf } from './codex-home'
-import { OWN_CODEX_HOME } from './config'
+import { LIVE_CHARS, OWN_CODEX_HOME } from './config'
+import { HOST_MISSING, codexSearch } from './host'
 import { fromServer, fromThread, inline, newSeen, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { addOutput } from './live'
 import { trace } from './log'
 import type { Agent, Conn, Ev, Rpc, Run } from './types'
+import { linkSessions, newUnmadeNote } from './usage-links'
+
+/** A turn's run: its events, its answers to the server, and the maps its rows fill. */
+const runOf = (pull: Run['pull'], reply: Run['reply'], tools: Run['tools'] = new Map()): Run => ({
+  pull,
+  buffered: [],
+  tools,
+  edits: new Map(),
+  calls: new Map(),
+  reply,
+})
 
 /** A turn that could not begin: says why, and ends. */
 function failedRun(text: string): Run {
   const ready: Ev[] = [{ t: 'text', text }, { t: 'done' }]
-  return {
-    pull: async () => ready.shift() ?? { t: 'done' },
-    buffered: [],
-    tools: new Map(),
-    edits: new Map(),
-    calls: new Map(),
-    reply: async () => undefined,
-  }
+  return runOf(async () => ready.shift() ?? { t: 'done' }, async () => undefined)
 }
 
 /** The answer to a question Codex puts to the person. */
@@ -123,7 +128,7 @@ function codexRun(
   isReview: boolean,
 ): Run {
   const ready: Ev[] = []
-  /** tool_use_id of a mirrored Bash row -> the Codex command it mirrors. */
+  /** tool_use_id of a mirrored command row -> the Codex command it mirrors. */
   const tools = new Map<string, string>()
   /** Output of commands whose row is not written yet, by Codex item. */
   const early = new Map<string, string>()
@@ -132,7 +137,7 @@ function codexRun(
     const rows = [...tools].filter(([, itemId]) => itemId === ev.id).map(([toolUseId]) => toolUseId)
     const text = `${early.get(ev.id) ?? ''}${ev.text}`
     if (rows.length === 0) {
-      early.set(ev.id, text.slice(-4_000))
+      early.set(ev.id, text.slice(-LIVE_CHARS))
       return
     }
     early.delete(ev.id)
@@ -147,17 +152,27 @@ function codexRun(
     ready.push({ t: 'text', text }, { t: 'done' })
     hasEnded = true
   }
+  /** Says in the agent's transcript, once a session, which of the mod's links could not be made. */
+  const tellUnmade = (): void => {
+    if (hasEnded) return
+    const note = newUnmadeNote($)
+    if (note !== undefined) ready.push({ t: 'text', text: `[${note}]`, isAside: true })
+  }
 
   const begin = async (): Promise<void> => {
-    const { bin, home, hasApprovalPolicy } = await findCodex($)
+    const { bin, home, hasApprovalPolicy, isHostMissing } = await findCodex($)
     const { model, effort } = agent.settings
     if (conn.isStopped) {
       hasEnded = true
       return
     }
+    if (!conn.isUp && isHostMissing) {
+      fail(`Codex did not start. ${HOST_MISSING}`)
+      return
+    }
     if (!conn.isUp) {
       fail(
-        `Codex did not start. The subcodex mod runs \`${bin} app-server\`, and that server gave no answer: check that the Codex CLI is installed, on your login shell's PATH, and recent enough to have \`app-server\`.`,
+        `Codex did not start. The subcodex mod runs \`${bin} app-server\`, and that server gave no answer: check that the Codex CLI is installed, on ${codexSearch($).where}, and recent enough to have \`app-server\`.`,
       )
       return
     }
@@ -167,6 +182,7 @@ function codexRun(
       )
       return
     }
+    tellUnmade()
     let asked = prompt
     if (conn.threadId === undefined) {
       const policy = policyFor(agent.mode, hasApprovalPolicy, effort)
@@ -232,6 +248,8 @@ function codexRun(
       return
     }
     conn.turnId = begun.result?.turn?.id as string | undefined
+    // The thread's session file exists from here: it is linked for usage tools.
+    void linkSessions($, conn.home).then(tellUnmade, () => undefined)
   }
 
   /** The sub-agent a thread other than the agent's own belongs to. */
@@ -430,7 +448,7 @@ function codexRun(
   const reply = (rpc: number | string, result: Record<string, unknown>): Promise<void> =>
     send($, conn, { id: rpc, result })
 
-  return { pull, buffered: [], tools, edits: new Map(), calls: new Map(), reply }
+  return runOf(pull, reply, tools)
 }
 
 /**
@@ -444,8 +462,8 @@ export async function steer(
   text: string,
 ): Promise<boolean> {
   const id = conn.nextId++
-  conn.steers.set(id, text)
   if (conn.threadId === undefined || conn.turnId === undefined || conn.hasEnded) return false
+  conn.steers.set(id, text)
   // The response is read by the turn's reader: there is one reader per server.
   await send($, conn, {
     id,
