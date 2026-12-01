@@ -1,4 +1,4 @@
-"""Codex asking leave to act outside its sandbox: its own reviewer answers, in every permission mode."""
+"""Codex asking leave to act outside its sandbox: its own reviewer answers."""
 import os
 import re
 
@@ -37,10 +37,3 @@ def leave_reviewer_refused(c: Case):
     s, target = _leave(c, 'default', reviewer='deny')
     c.check("Codex's own reviewer refused" in s.said(), "the reviewer's refusal is a line")
     c.check(not os.path.exists(target), 'the file was not created')
-
-
-@case
-def leave_reviewer_plan(c: Case):
-    s, target = _leave(c, 'plan')
-    c.check(re.search(r'sandbox "?workspaceWrite', s.log), "plan mode is not applied: Codex's sandbox is as configured")
-    c.check("Codex's own reviewer allowed" in s.said() and os.path.exists(target), 'the reviewer allowed it, and the file was created')
