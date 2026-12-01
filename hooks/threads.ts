@@ -62,11 +62,6 @@ export function onSubThread(conn: Conn, thread: string, message: Rpc): void {
 const NO_ONE_TO_ASK =
   'No one can be asked from here. If you cannot go on without this answer, end your turn with the question as your final message: it reaches the agent that delegated the task, and its reply arrives as your next message.'
 
-/** Requests for leave to act outside the sandbox. */
-const LEAVE_FOR_COMMAND = 'item/commandExecution/requestApproval'
-const LEAVE_FOR_EDIT = 'item/fileChange/requestApproval'
-const LEAVE_FOR_MORE = 'item/permissions/requestApproval'
-
 /** The answer to a server request this client does not otherwise handle. */
 export function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
   const method = message.method ?? ''
@@ -99,7 +94,7 @@ export async function answerRequest(
   $: EngineInterface,
   conn: Conn,
   message: Rpc & { id: number | string },
-  target: { run: Run; actor: string; mode: string | undefined; isOwn: boolean },
+  target: { run: Run; actor: string; isOwn: boolean },
 ): Promise<void> {
   if (message.method === 'account/chatgptAuthTokens/refresh') {
     const login = await loginOf($, (await findCodex($)).home)
@@ -121,33 +116,6 @@ export async function answerRequest(
       return
     }
     await target.run.push({ t: 'ctool', rpc: message.id, name, args: name === MESSAGE ? { message: String(asked.message ?? '') } : asked })
-    return
-  }
-  if (message.method === LEAVE_FOR_COMMAND || message.method === LEAVE_FOR_EDIT || message.method === LEAVE_FOR_MORE) {
-    // A request for leave that came to this client (plan mode): refused.
-    const params = message.params ?? {}
-    const isForMore = message.method === LEAVE_FOR_MORE
-    // The command inside Codex's shell wrapper.
-    const actions = (params.commandActions ?? []) as { command?: string }[]
-    const command =
-      actions.length === 1 && typeof actions[0]?.command === 'string'
-        ? actions[0].command
-        : typeof params.command === 'string'
-          ? params.command
-          : undefined
-    const reason = typeof params.reason === 'string' && params.reason !== '' ? ` (${params.reason})` : ''
-    const request =
-      command !== undefined
-        ? `run \`${command}\` outside its sandbox`
-        : message.method === LEAVE_FOR_EDIT
-          ? 'change files outside the folders its sandbox lets it write to'
-          : isForMore
-            ? `have more permissions for this turn: ${JSON.stringify(params.permissions ?? {})}`
-            : 'reach the network for a command'
-    const why = target.mode === 'plan' ? 'as plan mode lets nothing be changed' : "as only Codex's own reviewer answers that"
-    trace($, `leave to ${request}: refused (${why})`)
-    await target.run.push({ t: 'text', text: `[${target.actor} asked leave to ${request}${reason}: refused, ${why}]`, isAside: true })
-    await send($, conn, { id: message.id, result: isForMore ? { permissions: {}, scope: 'turn' } : { decision: 'decline' } })
     return
   }
   trace($, `app-server asked ${message.method}: not granted`)

@@ -74,13 +74,12 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 - **Sandbox**: as configured for Codex (`sandbox_mode`, network access). On Windows, where the Codex config sets neither `features.prefer_mxc` nor `windows.sandbox`, at its top or in its active profile, Codex prefers its MXC sandbox (`features.prefer_mxc=true`, with `suppress_unstable_features_warning=true`); on a device without MXC, Codex chooses its sandbox as it does by itself.
 - **When Codex asks**: per `approval_policy` in the Codex config, at its top or in its active profile; if unset, when it needs more than the sandbox allows.
 - **Who approves**: Codex's own automatic reviewer (`auto_review`, "Approve for me" in the Codex app). When it refuses, Codex takes a safer route or ends its turn asking for approval; once the caller explicitly approves, Codex goes on. Each decision is a line in the transcript.
-- **Plan mode**: the sandbox is read-only, and every request for more is refused.
-- Claude's Bash allow and deny rules do not apply to Codex's commands; Codex's reviewer and `~/.codex/rules` do.
+- Claude's permission mode and its Bash allow and deny rules do not apply to Codex's commands; Codex's reviewer and `~/.codex/rules` do.
 
 ## Capabilities given to Codex
 
 - **Skills**: Claude's skill folders: the person's, the project's, those of plugins installed for the person or for this project that the settings (`enabledPlugins`) do not turn off, and those of plugin folders named in `CLAUDE_CODE_PLUGIN_DIRS`.
-- **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, without approval; deny rules and organization policy still apply. In plan mode a call runs only where Claude Code's own check allows it there (a read). No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
+- **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, with no permission prompt; a tool a deny rule takes from the session is not offered. No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
 - **Messages**: `message_parent`, to message the caller while Codex works.
 - **Project instructions**: the instruction files Claude Code loaded for the session (`CLAUDE.md`, `CLAUDE.local.md`, rules and their imports, the auto memory index `MEMORY.md`), as additional instructions.
 - **Working directory**: the agent's own; its worktree when isolated in one.
@@ -127,6 +126,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
 | The desktop app's Model field | Cannot show Codex models; the model and effort are in the task title |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
+| Plan mode | Not applied: Codex works as configured, and its calls to the session's tools run |
 | Code review mode, Codex usage accounting | Not available for native subagents |
 
 ## Known limitations
@@ -206,10 +206,10 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | Verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix, a review, action lines, context given to Codex, web search |
-| `cases/leave.py` | Requests outside the sandbox: Codex's reviewer, refusal in plan mode |
+| `cases/leave.py` | Requests outside the sandbox: Codex's reviewer, in every permission mode |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow |
-| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, a deny rule, plan mode |
+| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, a deny rule, plan mode not applied |
 | `cases/upkeep.py` | `/subcodex` and its cleaning, pipes of servers no longer running, usage links and links that cannot be made, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, Codex's reviewer |
 

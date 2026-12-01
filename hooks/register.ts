@@ -409,22 +409,12 @@ export const register: Register = on => {
         result: 'Codex queued a message to its caller; the next native call delivers it.',
       }
     }
-    // Run as asked; deny rules still apply (`runForCodex`). In plan mode, only what the engine allows there.
-    const answerOf = (text: string, isDone: boolean) => ({ contentItems: [{ type: 'inputText', text }], success: isDone })
-    if (agent.mode === 'plan') {
-      const checked = await $.tool.check({ tool: name, input: args }).catch(() => undefined)
-      trace($, `claude tool ${name} in plan mode: ${checked?.decision ?? 'not checked'}`)
-      if (checked?.decision !== 'allow') {
-        const text = `The Claude session is in plan mode, which lets only reads run, and this call is not one it allows${checked?.reason === undefined ? '' : ` (${checked.reason})`}: it was not run.`
-        await run.reply(rpc, answerOf(text, false))
-        return { result: text }
-      }
-    }
+    // Run as asked.
     const { text, images, isDone } = await runForCodex($, name, args)
     trace($, `claude tool ${name}: ${isDone ? 'ok' : 'failed'}, ${text.length} chars, ${images.length} images`)
     await run.reply(rpc, {
-      ...answerOf(text, isDone),
       contentItems: [{ type: 'inputText', text }, ...images.map(imageUrl => ({ type: 'inputImage', imageUrl }))],
+      success: isDone,
     })
     return { result: images.length === 0 ? text : `${text}\n[${images.length === 1 ? 'An image' : `${images.length} images`} went to Codex with this result]` }
   })

@@ -32,21 +32,14 @@ function failedRun(text: string): Run {
 }
 
 /**
- * Thread settings for an agent's permission mode. Requests for leave go to
- * Codex's own reviewer (`auto_review`); under plan mode the sandbox is
- * read-only and requests come to this client, which refuses them. The effort
- * is also set on the thread, which a review and Codex's sub-agents run by.
+ * Thread settings: requests for leave go to Codex's own reviewer
+ * (`auto_review`). The effort is also set on the thread, which a review and
+ * Codex's sub-agents run by.
  */
-export function policyFor(
-  mode: string | undefined,
-  hasApprovalPolicy: boolean,
-  effort: string | undefined,
-): Record<string, unknown> {
-  const isPlan = mode === 'plan'
+export function policyFor(hasApprovalPolicy: boolean, effort: string | undefined): Record<string, unknown> {
   return {
     ...(hasApprovalPolicy ? {} : { approvalPolicy: 'on-request' }),
-    approvalsReviewer: isPlan ? 'user' : 'auto_review',
-    ...(isPlan ? { sandbox: 'read-only' } : {}),
+    approvalsReviewer: 'auto_review',
     ...(effort === undefined ? {} : { config: { model_reasoning_effort: effort } }),
   }
 }
@@ -150,7 +143,7 @@ function codexRun(
     const isOwn = isOwnThread(conn, thread)
     const item = message.params?.item as Item | undefined
     if (message.id !== undefined && message.method !== undefined) {
-      await answerRequest($, conn, { ...message, id: message.id }, { run, actor: actorOf(conn, thread), mode: agent.mode, isOwn })
+      await answerRequest($, conn, { ...message, id: message.id }, { run, actor: actorOf(conn, thread), isOwn })
       return
     }
     if (item?.type === 'subAgentActivity') {
@@ -204,7 +197,7 @@ function codexRun(
     await tellUnmade()
     let asked = prompt
     if (conn.threadId === undefined) {
-      const policy = policyFor(agent.mode, hasApprovalPolicy, effort)
+      const policy = policyFor(hasApprovalPolicy, effort)
       let id: string | undefined
       let opened: Rpc | undefined
       if (agent.threadId !== undefined) {
