@@ -12,6 +12,11 @@ export const TYPE = `${PLUGIN}:${NAME}`
  */
 export const SYNTHETIC = '<synthetic>'
 
+/** The start of the id of every tool call the mod writes into an agent's conversation. */
+export const CALL_PREFIX = `toolu_${PLUGIN}_`
+/** A tool call's id the mod wrote: what its `tool.call` hooks match, so that they hear no other call. */
+export const OWN_CALL = new RegExp(`^${CALL_PREFIX}`)
+
 /** The mod's own tools, written only by the mod as rows of an agent's transcript. */
 export const CHECKPOINT = `mcp__${PLUGIN}__checkpoint`
 export const CLAUDE_TOOL = `mcp__${PLUGIN}__claude_tool`

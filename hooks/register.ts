@@ -19,9 +19,11 @@ import { MESSAGE, REMIND, RESULT, runForCodex } from './bridge'
 import { findCodex, keepInstructions } from './codex-home'
 import { compacted } from './compact'
 import {
+  CALL_PREFIX,
   CHECKPOINT,
   CLAUDE_TOOL,
   NAME,
+  OWN_CALL,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   SYNTHETIC,
@@ -161,8 +163,7 @@ export const register: Register = on => {
   })
 
   // Reads an Agent call's `effort`, which the spawn does not carry. The call goes on unchanged.
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    if (e.subagent_type !== TYPE) return next(e)
+  on('tool.call', { tool: 'Agent', subagent_type: TYPE }, async ($, e, next) => {
     planned.set(e.tool_use_id, await settingsFor($, e.prompt, e.effort))
     const ran = await next(e)
     planned.delete(e.tool_use_id)
@@ -438,8 +439,9 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Handle native submissions and guard against a premature handback.
-  on('tool.call', async ($, e, next) => {
+  // Handle native submissions and guard against a premature handback. A
+  // pattern, as the types do not name all three tools.
+  on('tool.call', { tool: /^(SendMessage|StructuredOutput|SubagentHandback)$/, tool_use_id: OWN_CALL }, async ($, e, next) => {
     const tool = e.tool as string
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     const relay = agent?.relay
@@ -488,33 +490,33 @@ export const register: Register = on => {
         `agent ${String(e.agentId).slice(-6)}: turn over (${e.reason})${isMidTurn ? ', Codex interrupted' : ''}`,
       )
       await keepLimits($, agent.limits).catch(() => undefined)
-      await dropOutput($, `toolu_subcodex_${String(e.agentId).slice(-6)}_`).catch(() => undefined)
+      await dropOutput($, `${CALL_PREFIX}${String(e.agentId).slice(-6)}_`).catch(() => undefined)
       if (conn !== undefined) await closeConn($, conn, isMidTurn)
     }
     return next(e)
   })
 
   // Edit and Write rows show edits Codex has made: the tools never run.
-  on('tool.call', { tool: 'Edit' }, async ($, e, next) =>
+  on('tool.call', { tool: 'Edit', tool_use_id: OWN_CALL }, async ($, e, next) =>
     (await isInCodex($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
   ).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
   )
-  on('tool.call', { tool: 'Write' }, async ($, e, next) =>
+  on('tool.call', { tool: 'Write', tool_use_id: OWN_CALL }, async ($, e, next) =>
     (await isInCodex($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
   ).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
   )
 
   // Command rows (`commandRow`) show commands Codex has run: the tools never run.
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
+  on('tool.call', { tool: 'Bash', tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
     // A failed hook must not let a mirrored command run for real.
     next.called || e.agentId === undefined || !agents.has(e.agentId)
       ? next(e)
       : { deny: 'subcodex: mirroring this command failed.' },
   )
   // A pattern, as the types of a build without the PowerShell tool do not name it.
-  on('tool.call', { tool: /^PowerShell$/ }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
+  on('tool.call', { tool: /^PowerShell$/, tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId)
       ? next(e)
       : { deny: 'subcodex: mirroring this command failed.' },

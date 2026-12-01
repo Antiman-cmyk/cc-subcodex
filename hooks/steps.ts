@@ -1,12 +1,12 @@
 import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import { CLAUDE_TOOL } from './config'
+import { CALL_PREFIX, CLAUDE_TOOL } from './config'
 import { editCall } from './edits'
 import type { Ev, Run } from './types'
 
 /** A tool-call id for a row the mod writes, unique in the agent's conversation. */
 export function callId(e: TurnStepInput, short: string, what: string): string {
-  return `toolu_subcodex_${short}_${e.turnId.slice(-8)}_${e.index}_${what}`.replace(
+  return `${CALL_PREFIX}${short}_${e.turnId.slice(-8)}_${e.index}_${what}`.replace(
     /[^a-zA-Z0-9_-]/g,
     '',
   )
