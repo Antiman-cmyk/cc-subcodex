@@ -51,8 +51,8 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 The agent's loop is run by Claude Code, so the task list, background runs, transcripts and notifications behave as for any subagent. While Codex works, the mod answers each step of the agent from Codex's event stream instead of sending a Claude request:
 
 - Codex's text becomes text rows; its commands become Bash rows (on Windows PowerShell rows, where the session has the PowerShell tool) carrying Codex's real output (nothing is run again), with the latest lines of output shown under the row while a command runs; its edits of files in place and its new files become native Edit and Write rows with the diff (the tools are not run); a delete, a move or a failed edit is a row with the diff.
-- Codex's other actions each get a line: web searches and their results, its own MCP tools, plans, viewing or generating images, waiting, review mode, context compaction, its reviewer's decisions, warnings, and usage limits nearly used up.
-- Codex's own sub-agents show in the same transcript, their text prefixed with `[Codex sub-agent <name>]`. Codex manages them; they end when the Codex agent is stopped.
+- Codex's other actions each get a line: web searches and their results, its own MCP tools, plans, viewing or generating images, waiting, review mode, context compaction, its reviewer's decisions, warnings (each once per server), and usage limits nearly used up.
+- The work of Codex's own sub-agents is not shown: the Codex agent's transcript says when each starts, by the name Codex gave its task, with its model and effort, and when it finishes or is interrupted, or that it had not finished when Codex's turn ended. Codex manages its sub-agents and takes in their results itself; a request of theirs (a session tool, leave to act outside the sandbox) is answered as Codex's own, in the Codex agent's transcript.
 - When a Codex turn ends, the message Codex marks as its final answer is the agent's result.
 
 ### Native delivery without Claude requests
@@ -133,7 +133,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 
 - If the mod is reloaded during a turn, the turn starts over in the same thread.
 - A tool connected to the session after an agent's thread started is not offered to that agent.
-- The tasks Codex passes to its own sub-agents are encrypted; the transcript shows only each sub-agent's name and what it did.
+- The tasks Codex passes to its own sub-agents are encrypted; the transcript shows each sub-agent's name, model and effort, not its task.
 - Usage links rely on usage tools reading `rollout-*.jsonl` under `sessions/<year>/<month>/<day>/`, and on Codex skipping symbolic links when it lists sessions.
 - Codex still reads `~/.agents/skills`.
 - Tested on macOS and on Windows 11.
@@ -145,6 +145,8 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | `hooks/register.ts` | Hook entry point |
 | `hooks/steps.ts` | Writes Codex's events as steps of the agent |
 | `hooks/turn.ts` | A Codex turn: open or resume the thread, a turn or a review, read events, answer server requests |
+| `hooks/threads.ts` | Codex's own sub-agents: the lines about them; server requests and their answers |
+| `hooks/runs.ts` | The events one agent's transcript reads, in order |
 | `hooks/app-server.ts` | Start app-server, send and receive, log in, stop |
 | `hooks/usage-links.ts` | Usage links: the session files linked into `~/.codex`; the links a session could not make |
 | `hooks/events.ts` | Maps app-server notifications to events |
@@ -202,7 +204,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `mocks.py` | The scripted model APIs, and helpers that write Codex's and the main session's steps |
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
-| `cases/engine.py` | Verbatim results, local hand-backs, follow-ups, Codex's own sub-agents, long runs, workflows, background agents |
+| `cases/engine.py` | Verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix, a review, action lines, context given to Codex, web search |
 | `cases/leave.py` | Requests outside the sandbox: Codex's reviewer, refusal in plan mode |
 | `cases/messages.py` | Messages between Codex and its caller, each way |

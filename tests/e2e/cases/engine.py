@@ -119,6 +119,11 @@ YEAR = sh('date +%Y', 'Get-Date -Format yyyy')
 SYSTEM = sh('uname', '[Environment]::OSVersion.Platform')
 
 
+def _subs_shown(s) -> bool:
+    """Whether any agent of the session other than the Codex agent has rows the mod wrote."""
+    return len(s.agents) != 1
+
+
 @case
 def team_default(c: Case):
     c.plain()
@@ -138,9 +143,60 @@ def team_default(c: Case):
     uname = next((call for command, call in by_command.items() if SYSTEM in command), {})
     c.check(re.search(r'20\d\d', date.get('text', '')), 'two commands side by side: `date` got its own output')
     c.check(any(name in uname.get('text', '') for name in ('Darwin', 'Linux', 'Win32NT')), '... and `uname` its own')
-    wc = next((call for command, call in by_command.items() if LINES in command), {})
-    c.check('3' in wc.get('text', '') and 'sub-agent' in str(wc.get('input', {}).get('description')), "the sub-agent's command is a row marked as its")
-    c.check('] Counting the lines' in s.said() and '[Codex sub-agent' in s.said(), "the sub-agent's words are shown under its name")
+    said = s.said()
+    c.check('[Codex started sub-agent line_counter (' in said and '[Sub-agent line_counter finished]' in said, "the Codex agent's transcript says when its sub-agent started and finished")
+    c.check('Counting the lines' not in said and not any(LINES in command for command in by_command), "the sub-agent's own words and command are not shown")
+    c.check(not _subs_shown(s), 'the sub-agent has no agent of its own')
+    c.check('/root' not in said, "no path of Codex's is shown")
+
+
+@case
+def subs_auto(c: Case):
+    c.plain()
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('My sub-agent counted 3 lines.')]
+    sub = [[note('Counting the lines of notes.txt.'), run(LINES)], answer('notes.txt has 3 lines.')]
+    s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.')],
+               {'Count the lines of notes.txt with': parent, 'Count the lines of notes.txt.': sub}, mode='auto')
+    c.check(s.report() == 'My sub-agent counted 3 lines.', f"the result is Codex's own closing message (got {s.report()!r})")
+    said = s.said()
+    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
+    only_synthetic_at_no_cost(c, s)
+
+
+@case
+def subs_two_default(c: Case):
+    c.plain()
+    parent = [[note('Two sub-agents will look at the notes file.'),
+               use('spawn_agent', namespace='collaboration', message='Count for alpha.', task_name='alpha', fork_turns='none'),
+               use('spawn_agent', namespace='collaboration', message='Check for beta.', task_name='beta', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('Both sub-agents are done.')]
+    alpha = [[note('Alpha is counting the lines.'), run(LINES)], answer('alpha: notes.txt has 3 lines.')]
+    beta = [[note('Beta is checking the system.'), run(SYSTEM)], answer('beta: the system is known.')]
+    s = claude(c, [codex_task('Look at the notes file with two sub-agents.')],
+               {'with two sub-agents': parent, 'Count for alpha.': alpha, 'Check for beta.': beta})
+    c.check(s.report() == 'Both sub-agents are done.', f"the result is Codex's own closing message (got {s.report()!r})")
+    said = s.said()
+    for name in ('alpha', 'beta'):
+        c.check(f'[Codex started sub-agent {name} (' in said and f'[Sub-agent {name} finished]' in said, f'the start and end of {name} are lines')
+    c.check('Alpha is' not in said and 'Beta is' not in said, "neither one's words are shown")
+
+
+@case
+def subs_outlived_default(c: Case):
+    c.plain()
+    # Codex ends its turn while its sub-agent still runs.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Wait a long while.', task_name='sleeper', fork_turns='none')],
+              answer('I did not wait for my sub-agent.')]
+    sub = [[run(sh('sleep 60', 'Start-Sleep -Seconds 60'))], answer('Slept.')]
+    s = claude(c, [codex_task('Start a sub-agent and do not wait for it.')],
+               {'do not wait for it': parent, 'Wait a long while.': sub}, timeout=240)
+    c.check(s.report() == 'I did not wait for my sub-agent.', f"the result is Codex's own closing message (got {s.report()!r})")
+    c.check("[Sub-agent sleeper had not finished when Codex's turn ended]" in s.said(), f'the Codex agent says its sub-agent had not finished ({s.said()!r})')
+    c.check(s.code == 0 and s.result != '', 'the session ends: nothing waits on the sub-agent after Codex has ended')
 
 
 @case

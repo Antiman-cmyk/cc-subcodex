@@ -83,10 +83,8 @@ export async function* mirror(
   let block = 0
   let open: 'text' | 'thinking' | undefined
   let answer = ''
-  let closing = ''
-  let last = ''
-  let lastText: string | undefined
-  let lastOwn: string | undefined
+  // What was said before this step: a message cut by a step's end goes on in the next.
+  const said = run.said
   const enter = (kind: 'text' | 'thinking'): void => {
     if (open !== undefined && open !== kind) block++
     open = kind
@@ -98,7 +96,7 @@ export async function* mirror(
       taken.t === 'compacted'
         ? {
             t: 'text',
-            text: `[Codex${taken.by === undefined ? '' : ` sub-agent ${taken.by}`} compacted its own context${taken.tokens === undefined ? '' : `, at about ${Math.round(taken.tokens / 1000)}k tokens`}]`,
+            text: `[Codex compacted its own context${taken.tokens === undefined ? '' : `, at about ${Math.round(taken.tokens / 1000)}k tokens`}]`,
             isAside: true,
           }
         : taken
@@ -111,15 +109,15 @@ export async function* mirror(
       const isSameBlock = open === 'text'
       enter('text')
       // Pieces of one message run on; a new message starts a paragraph.
-      const isNewMessage = ev.id === undefined || ev.id !== lastText
-      lastText = ev.id
+      const isNewMessage = ev.id === undefined || ev.id !== said.lastText
+      said.lastText = ev.id
       const text = isSameBlock && isNewMessage && answer !== '' ? `\n\n${ev.text}` : ev.text
       answer += text
-      if (ev.by === undefined && ev.isAside !== true) {
-        const isNewOwn = ev.id === undefined || ev.id !== lastOwn
-        lastOwn = ev.id
-        last = isNewOwn ? ev.text : last + ev.text
-        if (ev.isClosing === true) closing += isNewOwn && closing !== '' ? `\n\n${ev.text}` : ev.text
+      if (ev.isAside !== true) {
+        const isNewOwn = ev.id === undefined || ev.id !== said.lastOwn
+        said.lastOwn = ev.id
+        said.last = isNewOwn ? ev.text : said.last + ev.text
+        if (ev.isClosing === true) said.closing += isNewOwn && said.closing !== '' ? `\n\n${ev.text}` : ev.text
       }
       yield { kind: 'text', index: block, text }
       continue
@@ -129,7 +127,7 @@ export async function* mirror(
       const id = callId(e, short, ev.id)
       const input = {
         command: ev.command,
-        description: ev.by === undefined ? 'Run by Codex' : `Run by Codex sub-agent ${ev.by}`,
+        description: ev.description ?? 'Run by Codex',
       }
       run.tools.set(id, ev.id)
       return yield* toolStep(e, block, id, commandTool, input, answer)
@@ -149,7 +147,7 @@ export async function* mirror(
       return yield* toolStep(e, block, id, CLAUDE_TOOL, input, answer)
     }
     if (ev.t === 'done') {
-      return { ended: true, block: open === undefined ? block : block + 1, answer, own: closing !== '' ? closing : last }
+      return { ended: true, block: open === undefined ? block : block + 1, answer, own: said.closing !== '' ? said.closing : said.last }
     }
     // Anything else (an unawaited command end, a count) draws nothing.
   }

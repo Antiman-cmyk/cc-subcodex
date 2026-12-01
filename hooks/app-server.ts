@@ -86,7 +86,36 @@ export async function readMessage(conn: Conn): Promise<Rpc | undefined> {
 export const isAbort = (error: unknown): boolean =>
   /\baborted\b/.test(error instanceof Error ? error.message : String(error))
 
-/** Sends a request and waits for its response, holding what comes between. */
+/**
+ * Takes the server's next message to where it goes: a response to the request
+ * that waits for it, anything else to the route; while there is no route yet,
+ * it is kept for when there is. One read at a time: every reader waits for
+ * the one in flight. The route never waits for a response itself. False once
+ * the server has ended.
+ */
+export function pump(conn: Conn): Promise<boolean> {
+  if (conn.reading !== undefined) return conn.reading
+  const read = async (): Promise<boolean> => {
+    const message = (conn.route === undefined ? undefined : conn.held.shift()) ?? (await readMessage(conn))
+    if (message === undefined) return false
+    const waiter = message.id !== undefined && message.method === undefined ? conn.waiting.get(message.id) : undefined
+    if (waiter !== undefined) {
+      conn.waiting.delete(message.id as number | string)
+      waiter(message)
+      return true
+    }
+    if (conn.route === undefined) conn.held.push(message)
+    else await conn.route(message)
+    return true
+  }
+  const reading = read().finally(() => {
+    conn.reading = undefined
+  })
+  conn.reading = reading
+  return reading
+}
+
+/** Sends a request and waits for its response; what comes between goes where it goes. */
 export async function request(
   $: EngineInterface,
   conn: Conn,
@@ -94,13 +123,18 @@ export async function request(
   params: Record<string, unknown>,
 ): Promise<Rpc> {
   const id = conn.nextId++
+  let response: Rpc | undefined
+  conn.waiting.set(id, answer => {
+    response = answer
+  })
   await send($, conn, { id, method, params })
-  for (;;) {
-    const message = await readMessage(conn)
-    if (message === undefined) return { error: { message: 'app-server ended' } }
-    if (message.id === id && message.method === undefined) return message
-    conn.held.push(message)
+  while (response === undefined) {
+    if (!(await pump(conn))) {
+      conn.waiting.delete(id)
+      return { error: { message: 'app-server ended' } }
+    }
   }
+  return response
 }
 
 /**
@@ -167,6 +201,10 @@ async function openOnce(
     fifo,
     partial: '',
     held: [],
+    reading: undefined,
+    waiting: new Map(),
+    route: undefined,
+    shownOnce: new Set(),
     nextId: 1,
     threadId: undefined,
     turnId: undefined,
