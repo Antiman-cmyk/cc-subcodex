@@ -200,6 +200,23 @@ def subs_outlived_default(c: Case):
 
 
 @case
+def subs_more_default(c: Case):
+    c.plain()
+    # Codex gives its finished sub-agent more to do, and ends its turn while the sub-agent works on it.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              [use('followup_task', namespace='collaboration', target='/root/counter', message='Now wait a long while.')],
+              answer('Counted; it goes on waiting.')]
+    sub = [[run(LINES)], answer('notes.txt has 3 lines.'), [run(sh('sleep 60', 'Start-Sleep -Seconds 60'))], answer('Slept.')]
+    s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent, then give it more.')],
+               {'then give it more': parent, 'Count the lines of notes.txt.': sub}, timeout=240)
+    c.check(s.report() == 'Counted; it goes on waiting.', f"the result is Codex's own closing message (got {s.report()!r})")
+    said = s.said()
+    c.check('[Sub-agent counter finished]' in said, f'its first task ends with a line ({said!r})')
+    c.check("[Sub-agent counter had not finished when Codex's turn ended]" in said, 'given more to do, it runs again: still running when Codex ends, it is said')
+
+
+@case
 def long_auto(c: Case):
     c.plain()
     # With a compaction window of 50,000 tokens the engine cuts its copy of the context about every 24 of these rows.

@@ -17,10 +17,10 @@ import type { Conn, Ev, Rpc, Run } from './types'
  * Codex and a sub-agent. Each activity is reported as it begins and as it
  * completes: a start is taken as it begins, the rest as they complete.
  */
-export function activityLine($: EngineInterface, conn: Conn, message: Rpc, item: Item, thread: string): Ev | undefined {
+export function activityLine($: EngineInterface, conn: Conn, message: Rpc, item: Item, thread: unknown): Ev | undefined {
   const isStart = item.kind === 'started'
   if (message.method !== (isStart ? 'item/started' : 'item/completed')) return undefined
-  trace($, `sub-agent ${item.agentPath ?? '?'} ${item.kind ?? '?'}, reported on thread ${thread}`)
+  trace($, `sub-agent ${item.agentPath ?? '?'} ${item.kind ?? '?'}, reported on thread ${String(thread)}`)
   const name = subName(item.agentPath)
   const sub = item.agentThreadId === undefined ? undefined : conn.subs.get(item.agentThreadId)
   if (isStart) {
@@ -43,9 +43,20 @@ export function stillRunning(conn: Conn): Ev[] {
     })
 }
 
+/** Whether a message's thread is the agent's own: that thread, or none (absent, or `null` for one of the whole server). */
+export const isOwnThread = (conn: Conn, thread: unknown): boolean => thread == null || thread === conn.threadId
+
 /** Whose a thread of the agent's server is, in the lines about what was done on it. */
-export const actorOf = (conn: Conn, thread: string | undefined): string =>
-  thread === undefined || thread === conn.threadId ? 'Codex' : `Sub-agent ${conn.subs.get(thread)?.name ?? 'unnamed'}`
+export const actorOf = (conn: Conn, thread: unknown): string =>
+  isOwnThread(conn, thread) ? 'Codex' : `Sub-agent ${conn.subs.get(String(thread))?.name ?? 'unnamed'}`
+
+/** A message of a sub-agent's own thread: none of it is shown; its turns say whether the sub-agent runs. */
+export function onSubThread(conn: Conn, thread: string, message: Rpc): void {
+  const sub = conn.subs.get(thread)
+  if (sub !== undefined && (message.method === 'turn/started' || message.method === 'turn/completed')) {
+    sub.isRunning = message.method === 'turn/started'
+  }
+}
 
 /** The answer to a question Codex puts to the person. */
 const NO_ONE_TO_ASK =

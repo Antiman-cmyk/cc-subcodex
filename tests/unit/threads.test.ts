@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { activityLine, actorOf, stillRunning } from '../../hooks/threads'
+import { activityLine, actorOf, isOwnThread, onSubThread, stillRunning } from '../../hooks/threads'
 import type { Conn, Ev, Rpc, Sub } from '../../hooks/types'
 
 // Codex's own sub-agents: the lines that say when each starts and ends. The
@@ -49,5 +49,28 @@ describe('the lines about a sub-agent', () => {
     activityLine($, conn, at('item/started'), started, 't-root')
     expect(stillRunning(conn).map(text)).toEqual(["[Sub-agent counter had not finished when Codex's turn ended]"])
     expect(stillRunning(conn)).toEqual([])
+  })
+
+  test("one that finished runs again while its own thread has a turn in flight: given more to do", () => {
+    const conn = connOf()
+    activityLine($, conn, at('item/started'), started, 't-root')
+    activityLine($, conn, at('item/completed'), { ...started, kind: 'completed' }, 't-root')
+    onSubThread(conn, 't-sub', at('turn/started'))
+    expect(conn.subs.get('t-sub')?.isRunning).toBe(true)
+    onSubThread(conn, 't-sub', at('turn/completed'))
+    expect(stillRunning(conn)).toEqual([])
+    onSubThread(conn, 't-sub', at('turn/started'))
+    expect(stillRunning(conn).map(text)).toEqual(["[Sub-agent counter had not finished when Codex's turn ended]"])
+  })
+})
+
+describe("whose a thread is", () => {
+  test("a message of no thread is the agent's own: Codex 0.170 says null for one of the whole server", () => {
+    const conn = connOf()
+    for (const thread of [undefined, null, 't-root']) {
+      expect(isOwnThread(conn, thread)).toBe(true)
+      expect(actorOf(conn, thread)).toBe('Codex')
+    }
+    expect(isOwnThread(conn, 't-sub')).toBe(false)
   })
 })

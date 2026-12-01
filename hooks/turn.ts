@@ -10,7 +10,7 @@ import { fromServer, fromThread, newSeen, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { trace } from './log'
 import { newRun } from './runs'
-import { activityLine, actorOf, answerRequest, stillRunning } from './threads'
+import { activityLine, actorOf, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
 import type { Agent, Conn, Ev, Rpc, Run } from './types'
 import { linkSessions, newUnmadeNote } from './usage-links'
 
@@ -146,20 +146,22 @@ function codexRun(
 
   /** Every message of the server: of the agent's own thread, of no thread, and of Codex's sub-agents' threads. */
   const route = async (message: Rpc): Promise<void> => {
-    const thread = message.params?.threadId as string | undefined
-    const isOwn = thread === undefined || thread === conn.threadId
+    const thread = message.params?.threadId as string | null | undefined
+    const isOwn = isOwnThread(conn, thread)
     const item = message.params?.item as Item | undefined
     if (message.id !== undefined && message.method !== undefined) {
       await answerRequest($, conn, { ...message, id: message.id }, { run, actor: actorOf(conn, thread), mode: agent.mode, isOwn })
       return
     }
     if (item?.type === 'subAgentActivity') {
-      const line = activityLine($, conn, message, item, thread ?? '')
+      const line = activityLine($, conn, message, item, thread)
       if (line !== undefined) await run.push(line)
       return
     }
-    // A sub-agent's own work is not shown.
-    if (!isOwn) return
+    if (!isOwn) {
+      onSubThread(conn, String(thread), message)
+      return
+    }
     if (message.method === 'turn/completed') {
       for (const line of stillRunning(conn)) await run.push(line)
     }
