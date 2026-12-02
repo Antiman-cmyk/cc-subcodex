@@ -121,10 +121,14 @@ def upkeep_default(c: Case):
     # A record whose thread has no session file: `clean <days>` removes it, and only it.
     stray = f'{c.home}/.claude/subcodex/agents/stray.json'
     open(stray, 'w').write(json.dumps({'threadId': '00000000-0000-0000-0000-000000000000'}))
-    shown = claude(c, [], prompt='/subcodex').result
+    status = claude(c, [], prompt='/subcodex')
+    shown = status.result
     c.check('1 Codex session files' in shown and '1 links' in shown, f'the status counts the session file and its link ({shown[-400:]!r})')
     c.check('2 agent records' in shown, 'the status counts the record files')
     c.check("Codex's own databases (" in shown, "the status names Codex's own databases, with their size")
+    later = claude(c, [say('Noted.')], resume=status.id)
+    sent = [json.dumps(one['body']) for one in later.mocks.asked('anthropic')]
+    c.check(sent and not any("Codex's own databases" in body for body in sent), 'the status is for the person alone: the next turn sends it to no model')
     # And a link of the mod's whose session file is gone, in a day folder the mod has no session in: `clean <days>`
     # removes it too.
     gone = _gone(c, '2026/01/01')

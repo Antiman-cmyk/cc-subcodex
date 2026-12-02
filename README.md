@@ -98,7 +98,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 
 | Command | Effect |
 |---|---|
-| `/subcodex` | Shows the Codex binary and version, default model and effort, the links the session could not make, login, the usage limits last reported, and what is kept: session files, links, records, and Codex's own databases |
+| `/subcodex` | Shows the Codex binary and version, default model and effort, the links the session could not make, login, the usage limits last reported, and what is kept: session files, links, records, and Codex's own databases. The status is for you alone: it goes in no request to Claude |
 | `/subcodex clean <days>` | Removes session files older than the given number of days, with their links and records; Codex's own databases stay (Codex prunes its logs itself). Links the other session files are missing are made as the next Codex agent starts |
 | `/subcodex clean all` | Removes every link and all of `~/.claude/subcodex/`; use before uninstalling |
 

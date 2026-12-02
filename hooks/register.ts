@@ -153,8 +153,8 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // `/subcodex` (upkeep.ts).
-  on('command.run', { command: COMMAND }, async ($, e) => ({ text: await upkeep($, e.args) }))
+  // `/subcodex` (upkeep.ts): shown to the person, sent to no model.
+  on('command.run', { command: COMMAND }, async ($, e) => ({ text: await upkeep($, e.args), isTextDisplayOnly: true }))
 
   // Keeps the instruction files the engine loaded, for Codex's threads.
   on('prompt.context', async ($, e, next) => {
