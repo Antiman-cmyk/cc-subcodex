@@ -21,9 +21,9 @@ const ALIVE = `alive() { ps -p "$(cat "$1.pid" 2>/dev/null)" -o command= 2>/dev/
 /**
  * Prepares the mod's Codex home, then runs the server. $0: the pipe; $1: the
  * mod's Codex home, $2: the person's, $3: the new config file; then entries to
- * link, and (prefixed `-`) old links to remove, up to `--`; the rest: Codex
- * and its arguments. Removes the pipes and pid files of servers no longer
- * running, and moves the new config into place, before the server starts.
+ * link, up to `--`; the rest: Codex and its arguments. Removes the pipes and
+ * pid files of servers no longer running, and moves the new config into
+ * place, before the server starts.
  */
 const SERVE = `${ALIVE}
 run="\${0%/*}" && home="$1" && own="$2" && new="$3" && shift 3
@@ -36,7 +36,6 @@ while [ $# -gt 0 ]; do
   name="$1" && shift
   case "$name" in
     --) break ;;
-    -*) [ -L "$home/\${name#-}" ] && rm -f "$home/\${name#-}" ;;
     *) [ -e "$own/$name" ] && [ ! -e "$home/$name" ] && ln -s "$own/$name" "$home/$name" ;;
   esac
 done

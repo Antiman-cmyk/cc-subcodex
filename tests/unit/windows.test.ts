@@ -64,7 +64,7 @@ describe('the host commands', () => {
   test('elsewhere they are /bin/sh scripts and plain commands', () => {
     expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
     expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.at(-1)).toBe('/h/run/x.fifo')
-    const serve = ['/h/run/x.fifo', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '-skills', '--', '/bin/codex', 'app-server']
+    const serve = ['/h/run/x.fifo', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '--', '/bin/codex', 'app-server']
     expect(hostCommand(POSIX_SESSION, 'serve', serve).argv.slice(-serve.length)).toEqual(serve)
     expect(hostCommand(POSIX_SESSION, 'sleep', ['2'])).toEqual({ argv: ['/bin/sleep', '2'] })
     expect(hostCommand(POSIX_SESSION, 'noop')).toEqual({ argv: ['/usr/bin/true'] })

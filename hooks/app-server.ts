@@ -6,7 +6,6 @@ import {
   PLUGIN,
   RUN_DIR,
   SHARED,
-  UNSHARED,
 } from './config'
 import { checkShared, loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, hostRun } from './host'
@@ -173,7 +172,6 @@ async function openOnce(
     `${home}/${OWN_CODEX_HOME}`,
     written,
     ...SHARED,
-    ...UNSHARED.map(name => `-${name}`),
     '--',
     bin,
     ...SERVER_ARGS,

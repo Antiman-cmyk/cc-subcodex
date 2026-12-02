@@ -94,8 +94,7 @@ function Sessions($modHome) {
 /**
  * Prepares the mod's Codex home, then runs the server. $a: the pipe's path, the
  * mod's Codex home, the person's, the new config file; then entries to link,
- * and (prefixed `-`) old links to remove, up to `--`; the rest: Codex and its
- * arguments.
+ * up to `--`; the rest: Codex and its arguments.
  *
  * Makes the pipe folder the person's alone, removes the pid files no helper
  * holds, and moves the new config into place. Then makes the pipe, starts the
@@ -122,17 +121,12 @@ foreach ($file in [IO.Directory]::GetFiles($run, '*.pid')) {
   if (-not (IsHeld $file)) { try { [IO.File]::Delete($file) } catch {} }
 }
 foreach ($name in @($a | Select-Object -Skip 4 -First ($at - 4))) {
-  if ($name.StartsWith('-')) {
-    $entry = Get-Item -LiteralPath (Join-Path $modHome $name.Substring(1)) -Force -ErrorAction SilentlyContinue
-    if ($entry -and (IsLink $entry)) { try { $entry.Delete() } catch {} }
-  } else {
-    $from = Join-Path $own $name; $to = Join-Path $modHome $name
-    if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) {
-      try {
-        if ([IO.Directory]::Exists($from)) { [void][IO.Directory]::CreateSymbolicLink($to, $from) }
-        else { [void][IO.File]::CreateSymbolicLink($to, $from) }
-      } catch {}
-    }
+  $from = Join-Path $own $name; $to = Join-Path $modHome $name
+  if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) {
+    try {
+      if ([IO.Directory]::Exists($from)) { [void][IO.Directory]::CreateSymbolicLink($to, $from) }
+      else { [void][IO.File]::CreateSymbolicLink($to, $from) }
+    } catch {}
   }
 }
 try { if ([IO.File]::Exists($new)) { [IO.File]::Move($new, (Join-Path $modHome 'config.toml'), $true) } } catch {}
