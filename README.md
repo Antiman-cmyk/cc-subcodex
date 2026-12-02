@@ -6,7 +6,7 @@ A Claude Code mod that adds OpenAI Codex as a native subagent type, `subcodex:co
 
 - Claude Code, tested with the version in `.github/versions.json` (the Mod API is in early access).
 - The Codex CLI, tested with the version in `.github/versions.json`, installed and logged in with a ChatGPT account (it uses experimental app-server APIs). An API key saved with `codex login --with-api-key` is not used. To use an API key, define a model provider in `~/.codex/config.toml` that reads the key from an environment variable (`env_key`), and set that variable for Claude Code.
-- macOS, Linux or Windows. On Windows: PowerShell 7 (`pwsh`) installed and on the PATH, in which the mod's own work there runs; Developer Mode on (Settings > System > For developers): the mod makes symbolic links. Where it cannot make them, `/subcodex` and the agent's transcript say so, and the session makes no more usage links.
+- macOS, Linux or Windows. On Windows: PowerShell 7 (`pwsh`) installed and on the PATH, in which the mod's own work there runs; Developer Mode on (Settings > System > For developers): the mod links parts of your Codex home (its rules, hooks and sandbox setup) into its own. Where it cannot, `/subcodex` and the agent's transcript say so.
 
 ## Installation
 
@@ -88,7 +88,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 
 - **Session data**: kept in `~/.claude/subcodex/codex-home/`, apart from `~/.codex`. Full sessions are kept there so that follow-ups resume the same thread; they do not appear in the session lists or archives of Codex or the ChatGPT desktop app.
 - **Agent records**: one small file per agent in `~/.claude/subcodex/agents/`, naming the Codex thread it goes on in, its model and effort, and messages Codex has not yet taken in. A later message resumes from it after a reload or in a resumed session. `/subcodex clean` removes the records whose session is gone.
-- **Usage**: rows the mod writes into transcripts are stamped `<synthetic>` with zero usage and are not counted as Claude usage; Codex usage counts against your Codex account. As each Codex turn starts, and when a server stops, the session files that have no link yet are symlinked into `~/.codex/sessions/<year>/<month>/<day>/` (named with `.subcodex`), where usage tools such as codeburn count them. Only the mod's day folders changed since the last such pass are looked at (`~/.claude/subcodex/usage-links.json` holds when it began); there, links of the mod's that lead to no file are removed, and `/subcodex clean` removes them everywhere and has the next pass look at every day folder.
+- **Usage**: a Codex agent runs on the model `<Codex model> (subcodex)`, and the rows the mod writes for it report the tokens of Codex's requests, its sub-agents' included: what came in since the row before goes on the next row, the cached parts as cache reads and writes. Claude Code shows them as the agent's tokens and counts no cost for them; usage tools that read Claude Code's transcripts, such as codeburn, list them under that model. A row with nothing to report records zero tokens, and the rows of the local responses (auto mode) are `<synthetic>`. Codex usage counts against your Codex account.
 - **Configuration used**: default model and effort, sandbox and network access, approval policy, feature flags, personality, `rules`, `hooks.json`, and on Windows the sandbox that `codex sandbox setup` set up. `~/.codex/config.toml` is copied at each start, without the parts that add context.
 - **Not used**: the global `AGENTS.md`, Codex's own skills and plugins, MCP servers from the config, memories, sub-agent roles and global instructions; memories and chronicle are disabled and the notify program is not run. A project's own `AGENTS.md` and project skills still apply.
 - **Login**: the access token in `~/.codex/auth.json` is read at each server start and passed to the server in memory, through a pipe only you can read (`~/.claude/subcodex/run/`; on Windows a named pipe, `\\.\pipe\subcodex-<name>`, that only you can open). If the token has expired, open Codex once.
@@ -98,21 +98,19 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 
 | Command | Effect |
 |---|---|
-| `/subcodex` | Shows the Codex binary and version, default model and effort, the links the session could not make, login, the usage limits last reported, and what is kept: session files, links, records, and Codex's own databases. The status is for you alone: it goes in no request to Claude |
-| `/subcodex clean <days>` | Removes session files older than the given number of days, with their links and records; Codex's own databases stay (Codex prunes its logs itself). Links the other session files are missing are made as the next Codex agent starts |
-| `/subcodex clean all` | Removes every link and all of `~/.claude/subcodex/`; use before uninstalling |
+| `/subcodex` | Shows the Codex binary and version, default model and effort, the links the session could not make, login, the usage limits last reported, and what is kept: session files, records, and Codex's own databases. The status is for you alone: it goes in no request to Claude |
+| `/subcodex clean <days>` | Removes session files older than the given number of days, with their records; Codex's own databases stay (Codex prunes its logs itself) |
+| `/subcodex clean all` | Removes all of `~/.claude/subcodex/`; use before uninstalling |
 
 Sessions are never removed automatically. Cleaning touches only the mod's own files, and `clean all` does nothing while a Codex agent is running. If the mod was uninstalled without cleaning:
 
 ```bash
-find ~/.codex/sessions -type l -name '*.subcodex.jsonl*' -delete
 rm -rf ~/.claude/subcodex
 ```
 
 On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder without following them):
 
 ```powershell
-Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attributes ReparsePoint | Remove-Item
 [IO.Directory]::Delete("$HOME\.claude\subcodex", $true)
 ```
 
@@ -124,7 +122,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | Thinking | Shown live, not kept in the transcript |
 | Live command output | The latest lines, under the running row; the whole output when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
-| The desktop app's Model field | Cannot show Codex models; the model and effort are in the task title |
+| The desktop app's Model field | The agent runs on `<model> (subcodex)`, the Codex model so named; the model and effort are also in the task title |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
 | Code review mode, Codex usage accounting | Not available for native subagents |
 
@@ -133,7 +131,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 - If the mod is reloaded during a turn, the turn starts over in the same thread.
 - A tool connected to the session after an agent's thread started is not offered to that agent.
 - The tasks Codex passes to its own sub-agents are encrypted; the transcript shows each sub-agent's name, model and effort, not its task.
-- Usage links rely on usage tools reading `rollout-*.jsonl` under `sessions/<year>/<month>/<day>/`, and on Codex skipping symbolic links when it lists sessions.
+- The tokens of Codex's automatic reviewer are not reported: the server does not say them.
 - Codex still reads `~/.agents/skills`.
 - Tested on macOS and on Windows 11.
 
@@ -142,19 +140,18 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | File | Content |
 |---|---|
 | `hooks/register.ts` | Hook entry point |
-| `hooks/steps.ts` | Writes Codex's events as steps of the agent |
+| `hooks/steps.ts` | Writes Codex's events as steps of the agent, with the tokens of Codex's requests |
 | `hooks/turn.ts` | A Codex turn: open or resume the thread, a turn or a review, read events, answer server requests |
 | `hooks/threads.ts` | Codex's own sub-agents: the lines about them; server requests and their answers |
 | `hooks/runs.ts` | The events one agent's transcript reads, in order |
 | `hooks/app-server.ts` | Start app-server, send and receive, log in, stop |
-| `hooks/usage-links.ts` | Usage links: the session files linked into `~/.codex`; the links a session could not make |
 | `hooks/events.ts` | Maps app-server notifications to events |
 | `hooks/agents.ts` | Agent state, settings and persistence |
 | `hooks/model-mock.ts` | Intercepts model requests and supplies local mock responses |
 | `hooks/usage.ts` | Codex usage-limit formatting |
 | `hooks/compact.ts` | Context compaction without a model |
 | `hooks/bridge.ts` | The tools given to Codex |
-| `hooks/codex-home.ts` | Finding Codex, login, the config copy and the sandbox options on Windows, skill folders, Claude's instruction files |
+| `hooks/codex-home.ts` | Finding Codex, login, the config copy and the sandbox options on Windows, skill folders, Claude's instruction files, the links a session could not make |
 | `hooks/upkeep.ts` | The `/subcodex` command |
 | `hooks/edits.ts` | Codex's edits as Edit and Write rows |
 | `hooks/live.tsx` | Running commands' output under their rows |
@@ -204,12 +201,12 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
-| `cases/codex.py` | A fix, a review, action lines, context given to Codex, web search |
+| `cases/codex.py` | A fix and the tokens it reports, a review, action lines, context given to Codex, web search |
 | `cases/leave.py` | Requests outside the sandbox: Codex's reviewer |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
 | `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, a deny rule |
-| `cases/upkeep.py` | `/subcodex` and its cleaning, pipes of servers no longer running, usage links and links that cannot be made, agent records |
+| `cases/upkeep.py` | `/subcodex` and its cleaning, pipes of servers no longer running, the mod's links left in your Codex home, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, Codex's reviewer |
 
 ### Following new releases

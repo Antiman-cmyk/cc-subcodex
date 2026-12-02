@@ -137,9 +137,11 @@ class Mocks:
     """Both APIs, from a case's two scripts. Use as a context manager; `requests` keeps what each was asked."""
 
     def __init__(self, main: list[Step] | None = None, codex: list[Step] | dict[str, list[Step]] | None = None,
-                 reviewer: str = 'allow'):
+                 reviewer: str = 'allow', codex_input: int = 100):
         self.main = list(main or [])
         self.codex = codex or []
+        # The input tokens each of Codex's responses reports; 10 more are its output.
+        self.codex_input = codex_input
         # Codex's own reviewer of requests to act outside the sandbox: its outcome, `allow` or `deny`.
         self.reviewer = reviewer
         self.requests: list[dict] = []
@@ -290,8 +292,8 @@ class Mocks:
                             events.append({'type': 'response.output_text.delta', 'item_id': item['id'], 'delta': part['text']})
                     events.append({'type': 'response.output_item.done', 'item': item})
                 events.append({'type': 'response.completed', 'response': {'id': response, 'usage': {
-                    'input_tokens': 100, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens': 10,
-                    'output_tokens_details': {'reasoning_tokens': 0}, 'total_tokens': 110}}})
+                    'input_tokens': mocks.codex_input, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens': 10,
+                    'output_tokens_details': {'reasoning_tokens': 0}, 'total_tokens': mocks.codex_input + 10}}})
                 self._stream(events)
 
         return Handler

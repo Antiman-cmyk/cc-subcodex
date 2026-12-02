@@ -57,23 +57,8 @@ exec "$@" <&3`
 const SEND =
   'i=0; while [ ! -p "$0" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ -p "$0" ] && exec cat > "$0"'
 
-/**
- * Makes and removes links, from stdin: pairs of lines, a link's path and the
- * file it leads to; an empty file removes the link, and only a link. Fails
- * when a link to make is not there after.
- */
-const LINKS = `failed=0
-while IFS= read -r link && IFS= read -r file; do
-  if [ -z "$file" ]; then
-    [ -L "$link" ] && rm -f "$link"
-  elif [ ! -L "$link" ]; then
-    { mkdir -p "\${link%/*}" && ln -s "$file" "$link"; } 2>/dev/null || [ -L "$link" ] || failed=1
-  fi
-done
-exit $failed`
-
-// `/subcodex`. Script arguments: $0 the mod's folder, $1 the person's Codex
-// home, $2 the link mark; `PRUNE` also $3, an age in days.
+// `/subcodex`. Script arguments: $0 the mod's folder; `PRUNE` also $1, an age
+// in days.
 
 /** Counts what is kept, one `name=value` per line; `servers` counts those running. */
 const LOOK = `${ALIVE}
@@ -84,44 +69,24 @@ echo "oldest=$(find "$home/sessions" "$home/archived_sessions" -type f -name 'ro
 echo "size=$(du -sh "$0" 2>/dev/null | cut -f1 | tr -d ' ')"
 ls "$home"/*.sqlite >/dev/null 2>&1 && echo "state=$(du -ch "$home"/*.sqlite* 2>/dev/null | tail -1 | cut -f1 | tr -d ' ')"
 echo "records=$(find "$0/agents" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
-echo "links=$(find "$1/sessions" "$1/archived_sessions" -type l -name "rollout-*$2.jsonl*" 2>/dev/null | wc -l | tr -d ' ')"
 servers=0
 for pipe in "$0"/run/*.fifo; do
   [ -p "$pipe" ] && alive "\${pipe%.fifo}" && servers=$((servers + 1))
 done
 echo "servers=$servers"`
 
-// Removes the links given one per line, and the date folders this leaves empty.
-const UNLINK = `unlink_each() {
-  while IFS= read -r link; do
-    rm -f "$link"
-    case "$link" in
-      */sessions/*/*/*/*)
-        day=\${link%/*}; month=\${day%/*}; year=\${month%/*}
-        rmdir "$day" 2>/dev/null && rmdir "$month" 2>/dev/null && rmdir "$year" 2>/dev/null
-        ;;
-    esac
-  done
-}`
-
 /**
- * Removes session files older than $3 days and links whose file is gone;
- * prints the count, then the session files left, one per line.
+ * Removes session files older than $1 days; prints the count, then the
+ * session files left, one per line.
  */
-const PRUNE = `${UNLINK}
-home="$0/codex-home"
-find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' -mmin +"$(( $3 * 1440 ))" -print -delete 2>/dev/null | wc -l | tr -d ' '
-find "$1/sessions" "$1/archived_sessions" -type l -name "rollout-*$2.jsonl*" 2>/dev/null | while IFS= read -r link; do
-  [ -e "$link" ] || echo "$link"
-done | unlink_each
+const PRUNE = `home="$0/codex-home"
+find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' -mmin +"$(( $1 * 1440 ))" -print -delete 2>/dev/null | wc -l | tr -d ' '
 find "$home/sessions" -mindepth 1 -type d -empty -delete 2>/dev/null
 find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' 2>/dev/null
 exit 0`
 
-/** Removes every link and the mod's folder (only a path ending in `DATA_DIR`). */
-const WIPE = `${UNLINK}
-case "$0" in */${DATA_DIR}) ;; *) exit 1 ;; esac
-find "$1/sessions" "$1/archived_sessions" -type l -name "rollout-*$2.jsonl*" 2>/dev/null | unlink_each
+/** Removes the mod's folder (only a path ending in `DATA_DIR`). */
+const WIPE = `case "$0" in */${DATA_DIR}) ;; *) exit 1 ;; esac
 rm -rf "$0"`
 
 /** A script run by `/bin/sh`, its arguments `$0` onward. */
@@ -132,7 +97,6 @@ export const POSIX: Host = {
   send: sh(SEND),
   // A stopped server's pipe and pid file.
   leave: ([fifo = '']) => ({ argv: ['/bin/rm', '-f', fifo, fifo.replace(/\.fifo$/, '.pid')] }),
-  links: pairs => ({ argv: ['/bin/sh', '-c', LINKS], stdin: `${pairs.join('\n')}\n` }),
   look: sh(LOOK),
   prune: sh(PRUNE),
   wipe: sh(WIPE),

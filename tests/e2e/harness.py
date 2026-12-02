@@ -105,7 +105,7 @@ class Session:
                         rows.append(calls[block['id']])
                     elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                         calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
-            if any(row.get('by') == '<synthetic>' for row in rows):
+            if any(row.get('by') == '<synthetic>' or is_codex_model(row.get('by')) for row in rows):
                 found.append(rows)
         return found
 
@@ -144,9 +144,10 @@ def _text(content) -> str:
 
 def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tuple = (), resume: str | None = None,
            timeout: int = 300, kill_after: float | None = None, kill_when=None, config: str = '', reviewer: str = 'allow',
-           live: bool = False, prompt: str = 'Go.', env: dict | None = None) -> Session:
+           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100) -> Session:
     """One headless session in the case's folder and home, its model requests answered by `main`, Codex's by
-    `codex` (mocks.py), and Codex's reviewer's with `reviewer`. `config` is more of the home's Codex config.
+    `codex` (mocks.py), and Codex's reviewer's with `reviewer`; each of Codex's responses reports `codex_input` tokens in.
+    `config` is more of the home's Codex config.
     `live`: Codex's requests go to OpenAI instead, on the person's own Codex login (live cases only).
     `prompt` is what the session is given, such as a slash command. The session's process is killed alone
     `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment."""
@@ -156,7 +157,7 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
     for name in SANDBOX_SETUP if SANDBOX_HOME else ():
         if os.path.isdir(os.path.join(SANDBOX_HOME, name)) and not os.path.lexists(f'{c.home}/.codex/{name}'):
             os.symlink(os.path.join(SANDBOX_HOME, name), f'{c.home}/.codex/{name}', target_is_directory=True)
-    with Mocks(main, codex, reviewer) as mocks:
+    with Mocks(main, codex, reviewer, codex_input) as mocks:
         # Only the workspace is writable: the case's home, under the temporary folder, is not.
         sandbox = '[sandbox_workspace_write]\nexclude_tmpdir_env_var = true\nexclude_slash_tmp = true\n\n'
         if SANDBOX_HOME:
@@ -328,12 +329,20 @@ def live_case(fn):
     return fn
 
 
-def only_synthetic_at_no_cost(c: Case, s: Session, rows=None) -> None:
+def is_codex_model(model) -> bool:
+    """Whether a row's model is a Codex model, on a row of the mod's that reports Codex's tokens."""
+    return isinstance(model, str) and model.endswith(' (subcodex)')
+
+
+def no_claude_spend(c: Case, s: Session, rows=None) -> None:
     rows = s.rows if rows is None else rows
-    mine = [r for r in rows if r.get('by') == '<synthetic>']
+    mine = [r for r in rows if r.get('by') == '<synthetic>' or is_codex_model(r.get('by'))]
     c.check(mine, 'the agent has rows the mod wrote')
-    c.check(all(r['tokens'] == 0 for r in mine), 'every row the mod wrote records zero tokens')
-    c.check(all(not r.get('by') or r['by'] == '<synthetic>' for r in rows), 'no row was produced by a Claude model')
+    c.check(all(r['tokens'] == 0 for r in mine if r.get('by') == '<synthetic>'), "a row of the mod's with no Codex tokens to report records zero tokens")
+    c.check(all(not r.get('by') or r['by'] == '<synthetic>' or is_codex_model(r['by']) for r in rows), 'no row was produced by a Claude model')
+    priced = [model for line in open(os.path.join(s.folder, 'out.jsonl'), errors='ignore') if '"result"' in line
+              for model in (json.loads(line).get('modelUsage') or {}) if is_codex_model(model)]
+    c.check(not priced, f"Claude Code counts no cost of Codex's tokens ({priced})")
     attempted = sum('[API REQUEST]' in line and 'source=agent:custom:subcodex:codex' in line for line in s.log.splitlines())
     local = sum('local protocol:' in line and 'no Claude request' in line for line in s.log.splitlines())
     c.check(attempted == local, f'every native protocol request was answered locally ({local}/{attempted})')
@@ -370,9 +379,25 @@ def codex_threads(c: 'Case') -> list[dict]:
     return found
 
 
-def usage_links(c: 'Case') -> list[str]:
-    """The links of the mod's in the case's own Codex home, by which usage tools count its sessions."""
-    return glob.glob(f'{c.home}/.codex/sessions/*/*/*/rollout-*.subcodex.jsonl')
+def reported(s: Session) -> dict[str, list[int]]:
+    """What the rows of the mod's report of Codex's tokens, by model: [input, cached parts included; output], each
+    response once (its blocks are rows of their own)."""
+    found: dict[str, list[int]] = {}
+    for path in glob.glob(f'{s.home}/.claude/projects/*/{s.id}/subagents/**/*.jsonl', recursive=True):
+        seen = set()
+        for line in open(path, errors='ignore'):
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            m = r.get('message') if r.get('type') == 'assistant' else None
+            if not isinstance(m, dict) or not is_codex_model(m.get('model')) or m.get('id') in seen:
+                continue
+            seen.add(m.get('id'))
+            usage, total = m.get('usage') or {}, found.setdefault(m['model'], [0, 0])
+            total[0] += sum(usage.get(k) or 0 for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
+            total[1] += usage.get('output_tokens') or 0
+    return found
 
 
 running = host.running

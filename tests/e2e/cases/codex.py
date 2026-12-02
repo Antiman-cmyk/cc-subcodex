@@ -8,7 +8,7 @@ import subprocess
 import sys
 import zlib
 
-from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, only_synthetic_at_no_cost, usage_links
+from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
 from ..mocks import LINES, answer, note, patch, run, search, use
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
@@ -33,9 +33,11 @@ def fix_auto(c: Case):
     agents = {r['headers'].get('user-agent', '') for r in s.mocks.asked('openai')}
     c.check(agents and all(agent.endswith(f'(subcodex; {version})') for agent in agents),
             f"Codex was told the mod's version from plugin.json ({sorted(agents)[:1]})")
-    link = [p for t in threads for p in usage_links(c) if p.endswith(f'{t["id"]}.subcodex.jsonl')]
-    c.check(link and all(os.path.islink(p) for p in link), "the session file is linked into the person's Codex home for usage tools")
-    only_synthetic_at_no_cost(c, s)
+    # Each of Codex's requests is answered with 100 tokens in and 10 out (mocks.py).
+    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
+    c.check(reported(s) == {f'{CODEX} (subcodex)': [100 * len(requests), 10 * len(requests)]},
+            f"the agent's rows report the tokens of each of Codex's {len(requests)} requests once, under its model ({reported(s)})")
+    no_claude_spend(c, s)
 
 
 @case

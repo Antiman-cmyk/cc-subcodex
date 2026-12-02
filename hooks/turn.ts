@@ -6,13 +6,13 @@ import { CODEX_BRIEF, RESULT, toolsFor } from './bridge'
 import { claudeInstructions, findCodex } from './codex-home'
 import { OWN_CODEX_HOME } from './config'
 import { HOST_MISSING, codexSearch } from './host'
-import { fromServer, fromThread, newSeen, type Item } from './events'
+import { fromServer, fromThread, newSeen, usageOf, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { trace } from './log'
 import { newRun } from './runs'
 import { activityLine, actorOf, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
 import type { Agent, Conn, Ev, Rpc, Run } from './types'
-import { linkSessions, newUnmadeNote } from './usage-links'
+import { newUnmadeNote } from './codex-home'
 
 /** A turn that could not begin: says why, and ends. */
 function failedRun(text: string): Run {
@@ -121,7 +121,10 @@ function codexRun(
     for (const ev of events) {
       if (ev.t === 'usage') {
         if (!isUnderWay) continue
-        if (ev.tokens > 0) conn.contextTokens = ev.tokens
+        if (ev.tokens > 0) {
+          conn.contextTokens = ev.tokens
+          agent.spent.push(ev.used)
+        }
       }
       await run.push(ev.t === 'compacted' ? { ...ev, tokens: conn.contextTokens } : ev)
       if (ev.t !== 'limits') continue
@@ -152,6 +155,11 @@ function codexRun(
       return
     }
     if (!isOwn) {
+      // A sub-agent's request: its tokens are reported as the agent's.
+      if (message.method === 'thread/tokenUsage/updated') {
+        const { tokens, used } = usageOf(message.params ?? {})
+        if (tokens > 0) agent.spent.push(used)
+      }
       onSubThread(conn, String(thread), message)
       return
     }
@@ -261,8 +269,6 @@ function codexRun(
       return
     }
     conn.turnId = begun.result?.turn?.id as string | undefined
-    // The thread's session file exists from here: it is linked for usage tools.
-    void linkSessions($, conn.home).then(tellUnmade, () => undefined)
   }
 
   const run = newRun($, conn, {

@@ -2,7 +2,7 @@
 import json
 import random
 
-from ..harness import COMMAND_ROW, Case, case, claude, codex_task, only_synthetic_at_no_cost, until_running
+from ..harness import COMMAND_ROW, Case, case, claude, codex_task, is_codex_model, no_claude_spend, until_running
 from ..mocks import LINES, agent_id, answer, call, latest, outputs, results, run, say, use
 
 SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
@@ -26,10 +26,10 @@ def message_default(c: Case):
     c.plain()
     s = claude(c, _main(), SEND)
     sends = s.calls('SendMessage')
-    c.check(len(sends) == 1 and sends[0]['by'] == '<synthetic>' and not sends[0]['error'], 'the mod itself wrote the call that sent the message, and it went')
+    c.check(len(sends) == 1 and is_codex_model(sends[0]['by']) and not sends[0]['error'], 'the mod itself wrote the call that sent the message, and it went')
     c.check('halfway there' in str(sends[0]['input'].get('message') if sends else ''), "the message is Codex's own words")
     c.check('Message: halfway there' in s.result, 'the main session received the message')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
     c.check(any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), 'Codex went on working after sending it')
 
 
@@ -41,7 +41,7 @@ def message_auto(c: Case):
     c.check(any(call['by'] == '<synthetic>' and not call['error'] and 'halfway there' in str(call['input'].get('message')) for call in sends),
             'the local protocol sent the message, word for word')
     c.check('Message: halfway there' in s.result, 'the main session received the message')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 @case
@@ -51,7 +51,7 @@ def message_auto_allowed(c: Case):
     sends = s.calls('SendMessage')
     c.check(len(sends) == 1 and sends[0]['by'] == '<synthetic>' and not sends[0]['error'], 'with the tool allowed by rule, the message goes as in auto mode')
     c.check('Message: halfway there' in s.result, 'the main session received the message')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 @case
@@ -83,4 +83,4 @@ def message_auto_denied(c: Case):
     s = claude(c, [codex_task('Send a message, and say whether it was delivered.')], codex, mode='auto', extra=('--disallowedTools', 'SendMessage'))
     c.check('DELIVERY-DENIED' in s.report(), 'the native deny is returned to Codex, which can finish normally')
     c.check(not [call for call in s.calls('SendMessage') if call['error'] is False], 'no denied message was delivered')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)

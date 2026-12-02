@@ -28,6 +28,7 @@ import {
   ROW_OUTPUT_TAIL,
   SYNTHETIC,
   TYPE,
+  codexModel,
 } from './config'
 import { editResult } from './edits'
 import { dropOutput, registerLive } from './live'
@@ -40,7 +41,7 @@ import {
   registerModelMock,
   type MockRequest,
 } from './model-mock'
-import { callId, lastStep, mirror, toolStep } from './steps'
+import { callId, lastStep, mirror, takeSpent, toolStep } from './steps'
 import { promptFor, startTurn, steer } from './turn'
 import type { Agent, Ev, Relay, Run } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
@@ -198,7 +199,7 @@ export const register: Register = on => {
       ...e,
       ...(description === e.description ? {} : { description }),
       prompt: task,
-      model: SYNTHETIC,
+      model: codexModel(settings.model),
     })
     if (begun.agentId !== undefined) {
       noteType(begun.agentId, TYPE)
@@ -221,6 +222,8 @@ export const register: Register = on => {
       if (agentId === undefined || agent === undefined) return yield* next(e)
       isOurs = true
       const short = agentId.slice(-6)
+      // The tokens of Codex's requests that the step this hook writes reports.
+      const take = () => takeSpent(agent.spent)
       const mockStep = async function* (request: MockRequest) {
         mockRequests.set(agentId, request)
         try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
@@ -240,7 +243,7 @@ export const register: Register = on => {
           // Codex's closing message alone, as the agent's last words: its result.
           agent.closing = undefined
           yield { kind: 'text', index: 0, text: agent.turnReport }
-          return yield* lastStep(e, agent.turnReport)
+          return yield* lastStep(e, agent.turnReport, take())
         }
         if (agent.closing === 'deliver') {
           agent.closing = 'delivered'
@@ -299,31 +302,31 @@ export const register: Register = on => {
           relay.isWritten = true
           // Auto mode needs a model response for the call; elsewhere the mod writes it.
           if (agent.mode === 'auto') return yield* mockStep({ kind: 'call', name: relay.tool, input: relay.input })
-          return yield* toolStep(e, 0, callId(e, short, `x_${String(relay.rpc)}`), relay.tool, relay.input, '')
+          return yield* toolStep(e, 0, callId(e, short, `x_${String(relay.rpc)}`), relay.tool, relay.input, '', take())
         }
         // The call did not reach its tool.call hook (schema validation, a
         // missing tool): Codex gets the native error, to correct it.
         await settle($, agent, relay, false, (await lastError($, agentId)) ?? 'the native tool call did not complete')
       }
 
-      const shown = yield* mirror(e, short, run, commandRow)
+      const shown = yield* mirror(e, short, run, commandRow, take)
       if (!('ended' in shown)) return shown
 
       // The Codex turn is over.
       agent.run = undefined
       agent.turnReport = shown.own.trim()
       trace($, `agent ${short}: Codex turn ${agent.turns} done`)
-      if (next.signal.aborted) return yield* lastStep(e, shown.answer)
+      if (next.signal.aborted) return yield* lastStep(e, shown.answer, take())
       // The streamed work stays in this step; what follows takes the next.
       const checkpoint = () =>
-        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer)
+        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
       // Messages sent during the turn that Codex did not take: it goes on with them.
       if (untaken(agent).length > 0) {
         agent.carryOn = 'late'
         return yield* checkpoint()
       }
       if (agent.outputSchema !== undefined) {
-        if (agent.hasResult) return yield* lastStep(e, shown.answer)
+        if (agent.hasResult) return yield* lastStep(e, shown.answer, take())
         if (!agent.isReminded) {
           agent.isReminded = true
           agent.carryOn = 'remind'
@@ -337,9 +340,9 @@ export const register: Register = on => {
       }
       if (agent.turnReport === '') {
         yield { kind: 'text', index: shown.block, text: NO_REPORT }
-        return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`)
+        return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, take())
       }
-      if (shown.answer.trim() === agent.turnReport) return yield* lastStep(e, shown.answer)
+      if (shown.answer.trim() === agent.turnReport) return yield* lastStep(e, shown.answer, take())
       // The step holds other lines too: Codex's closing message follows alone.
       agent.closing = 'echo'
       return yield* checkpoint()

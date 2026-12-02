@@ -6,11 +6,17 @@ export const NAME = 'codex'
 export const TYPE = `${PLUGIN}:${NAME}`
 
 /**
- * The model stamped on every row the mod writes into an agent's transcript.
- * Claude Code uses it for rows that no model request produced; usage tools
- * skip such rows.
+ * The model of the agent type, and of the rows the mod's local model responses
+ * produce (`model-mock.ts`). Claude Code uses it for rows that no model
+ * request produced.
  */
 export const SYNTHETIC = '<synthetic>'
+
+/**
+ * The model a Codex agent runs on, as the engine names it: the Codex model,
+ * marked as the mod's. The agent's rows report Codex's tokens under it.
+ */
+export const codexModel = (model: string | undefined): string => `${model ?? 'codex'} (subcodex)`
 
 /** The start of the id of every tool call the mod writes into an agent's conversation. */
 export const CALL_PREFIX = `toolu_${PLUGIN}_`
@@ -44,11 +50,6 @@ export const CONTEXT_KEYS = [
 
 /** The person's own Codex home, relative to the home directory. */
 export const OWN_CODEX_HOME = '.codex'
-/**
- * Marks the links to the mod's session files that are kept in the person's
- * Codex home (`rollout-…<mark>.jsonl`), where usage tools count them.
- */
-export const USAGE_MARK = '.subcodex'
 
 /** How much of a command's output a transcript row shows: its start and its end. */
 export const ROW_OUTPUT_HEAD = 2_000

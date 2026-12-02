@@ -8,11 +8,10 @@ import {
   SHARED,
   UNSHARED,
 } from './config'
-import { loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
+import { checkShared, loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, hostRun } from './host'
 import { trace } from './log'
 import type { Conn, Rpc } from './types'
-import { checkShared, linkSessions } from './usage-links'
 
 // Runs `codex app-server` and speaks its newline-delimited JSON-RPC, through
 // the host operations of host.ts: the server's stdin is a pipe the mod writes
@@ -251,7 +250,7 @@ async function openOnce(
   return conn
 }
 
-/** Stops the server (interrupting a turn in flight), removes its pipe and links its new session files. */
+/** Stops the server (interrupting a turn in flight) and removes its pipe. */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
@@ -267,5 +266,4 @@ export async function closeConn(
   conn.hasEnded = true
   conn.kill()
   await hostRun($, 'leave', [conn.fifo]).catch(() => undefined)
-  await linkSessions($, conn.home)
 }

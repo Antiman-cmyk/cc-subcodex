@@ -22,8 +22,8 @@ export type Ev =
   | { t: 'ctool'; rpc: number | string; name: string; args: Record<string, unknown> }
   // Codex compacted its own context, which had reached so many tokens.
   | { t: 'compacted'; tokens?: number }
-  // The tokens Codex's context held at its latest request. Counted, not shown.
-  | { t: 'usage'; tokens: number }
+  // Codex's latest request to its model: the tokens its context held, and what it used.
+  | { t: 'usage'; tokens: number; used: Tokens }
   // How much of the person's Codex usage limits is used. Counted, not shown.
   | { t: 'limits'; limits: Limit[] }
   | { t: 'done' }
@@ -69,6 +69,9 @@ export type Run = {
 
 /** One of Codex's own sub-agents, by the thread it runs in: the name shown (its path below Codex's own) and whether it runs. */
 export type Sub = { name: string; isRunning: boolean }
+
+/** The tokens a request of Codex's used: its input, with the parts read from and written to the cache, and its output. */
+export type Tokens = { input: number; cached: number; cacheWrite: number; output: number }
 
 /** Which Codex model and reasoning effort a run uses; absent: Codex's own. */
 export type Settings = { model: string | undefined; effort: string | undefined }
@@ -173,6 +176,8 @@ export type Agent = {
   conn: Conn | undefined
   /** Usage limits reported during this turn, for /subcodex. */
   limits: Map<string, Limit>
+  /** Tokens of Codex's requests, its sub-agents' too, that no row has reported yet. */
+  spent: Tokens[]
   /** What Codex said to close the turn just ended; empty if nothing. */
   turnReport: string
   /**

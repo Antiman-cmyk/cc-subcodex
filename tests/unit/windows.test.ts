@@ -72,10 +72,6 @@ describe('the host commands', () => {
     expect(hostCommand(POSIX_SESSION, 'find', ['/bin/zsh'])).toEqual({ argv: ['/bin/zsh', '-lc', 'command -v codex'] })
     expect(hostCommand(POSIX_SESSION, 'remove', ['/a', '/b'])).toEqual({ argv: ['/bin/rm', '-f', '/a', '/b'] })
     expect(hostCommand(POSIX_SESSION, 'leave', ['/h/run/x.fifo'])).toEqual({ argv: ['/bin/rm', '-f', '/h/run/x.fifo', '/h/run/x.pid'] })
-    // The links to make and remove go on stdin, a line each.
-    const links = hostCommand(POSIX_SESSION, 'links', ['/o/a.subcodex.jsonl', '/m/a.jsonl', '/o/b.subcodex.jsonl', ''])
-    expect(links.argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
-    expect(links.stdin).toBe('/o/a.subcodex.jsonl\n/m/a.jsonl\n/o/b.subcodex.jsonl\n\n')
   })
 
   test('an operation with nothing to do on a system is not run', async () => {
@@ -94,8 +90,6 @@ describe('the host commands', () => {
     const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
     expect(serve.stdin).toContain("$a = @('C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
     expect(serve.argv.join(' ').length).toBeLessThan(1_000)
-    const links = hostCommand(windowsOf(), 'links', ['C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', ''])
-    expect(links.stdin).toContain("$a = @('C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', '')")
   })
 
   test('a PowerShell command carries its script encoded and its arguments as literals', () => {

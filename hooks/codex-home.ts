@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, InstructionFile } from 'claude-code'
 
-import { CONTEXT_KEYS, CONTEXT_TABLES, OWN_CODEX_HOME } from './config'
+import { CODEX_HOME, CONTEXT_KEYS, CONTEXT_TABLES, OWN_CODEX_HOME, SHARED } from './config'
 import { folderList, homeOf, hostRun, isAbsolute, isWindows } from './host'
 import type { Codex, Settings } from './types'
 
@@ -288,4 +288,41 @@ export async function claudeInstructions(
     }
   }
   return parts
+}
+
+/** What of the person's Codex home the mod's lacks (`SHARED`): the links a server's start could not make. */
+let unshared: string[] = []
+/** The note of unmade links last put in an agent's transcript in this session. */
+let told: string | undefined
+
+/**
+ * Notes what the mod's Codex home lacks of what it shares from the person's
+ * (`SHARED`), once a server's start has linked them.
+ */
+export async function checkShared($: EngineInterface, home: string): Promise<void> {
+  const lacks = await Promise.all(
+    SHARED.map(
+      async name =>
+        (await $.fs.exists(`${home}/${OWN_CODEX_HOME}/${name}`).catch(() => false)) &&
+        !(await $.fs.exists(`${home}/${CODEX_HOME}/${name}`).catch(() => true)),
+    ),
+  )
+  unshared = SHARED.filter((_, at) => lacks[at] === true)
+}
+
+/** What is said of the links this session could not make; undefined while it has made every one. */
+export function unmadeNote($: EngineInterface): string | undefined {
+  if (unshared.length === 0) return undefined
+  const fix = isWindows($)
+    ? 'On Windows they need Developer Mode (Settings > System > For developers): turn it on, then start a new session.'
+    : 'Check that the folders they go in can be written to, then start a new session.'
+  return `The subcodex mod could not make its symbolic links, so Codex runs without ${unshared.join(', ')} from your Codex home. ${fix}`
+}
+
+/** The note of unmade links for an agent's transcript, where this session has not put it in one yet. */
+export function newUnmadeNote($: EngineInterface): string | undefined {
+  const note = unmadeNote($)
+  if (note === undefined || note === told) return undefined
+  told = note
+  return note
 }

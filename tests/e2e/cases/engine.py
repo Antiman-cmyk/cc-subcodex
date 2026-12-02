@@ -4,7 +4,7 @@ import os
 import re
 
 from .. import host
-from ..harness import COMMAND_ROW, Case, case, claude, codex_task, only_synthetic_at_no_cost, usage_links
+from ..harness import COMMAND_ROW, Case, case, claude, codex_task, no_claude_spend
 from ..mocks import LINES, agent_id, answer, call, latest, note, patch, run, say, sh, use
 
 # Codex's command: it adds a line to ran.txt each time it runs.
@@ -38,7 +38,7 @@ def plain_default(c: Case):
     c.check(len(bash) == 1 and 'hello-from-worker' in bash[0]['text'], f"one {COMMAND_ROW} row, answered with the output Codex's command produced")
     c.check(_runs(c) == 1, f'the command ran once, in Codex: its {COMMAND_ROW} row did not run it again ({_runs(c)} runs)')
     c.check(re.search(r'sandbox "?workspaceWrite', s.log), "Codex's sandbox is the one its config names, workspace-write")
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
     if host.WINDOWS:
         bare = claude(c, [codex_task('Run one command and report what it printed.')], PLAIN, env={'CLAUDE_CODE_USE_POWERSHELL_TOOL': '0'})
         rows = bare.calls('Bash')
@@ -57,7 +57,7 @@ def plain_auto(c: Case):
     rows = s.calls(COMMAND_ROW)
     c.check(len(rows) == 1 and 'hello-from-worker' in rows[0]['text'] and not rows[0]['error'], f"one {COMMAND_ROW} row, answered with the output Codex's command produced")
     c.check(_runs(c) == 1, f'the command ran once, in Codex: in auto mode too its {COMMAND_ROW} row did not run it again ({_runs(c)} runs)')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 CART = 'function total(items) {\n    const sum = items.reduce(add, 0)\n    item.price = applyDiscount(item.price, this.coupon)\n    return applyDiscount(sum, this.coupon)\n}\n'
@@ -85,7 +85,7 @@ def claim_auto(c: Case):
     c.check(edits and not edits[0].get('error') and open(f'{c.folder}/src/cart.js').read() == CART.replace('    item.price = applyDiscount(item.price, this.coupon)\n', ''),
             'the row was answered from the diff: the file has the change once')
     c.check(any('1 failed' in call['text'] for call in s.calls(COMMAND_ROW)), 'the failing test run is a row with its output')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 QUESTION = ('I have not changed anything yet, because I need a decision first. src/cart.js applies the coupon twice. '
@@ -123,7 +123,7 @@ def ask_auto(c: Case):
     c.check(len(s.agents) == 1 and len(backs) == 2, 'the same native agent hands back twice')
     c.check('Which is intended' in str(backs[0]['input']) if backs else False, 'the first hand-back carries the question')
     c.check('Done as decided' in s.result, 'the resumed result reaches the main session')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 YEAR = sh('date +%Y', 'Get-Date -Format yyyy')
@@ -173,7 +173,7 @@ def subs_auto(c: Case):
     c.check(s.report() == 'My sub-agent counted 3 lines.', f"the result is Codex's own closing message (got {s.report()!r})")
     said = s.said()
     c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 @case
@@ -230,22 +230,23 @@ def subs_more_default(c: Case):
 @case
 def long_auto(c: Case):
     c.plain()
-    # With a compaction window of 50,000 tokens the engine cuts its copy of the context about every 24 of these rows.
+    # The engine counts the agent's context by the tokens Codex reports: with each of Codex's requests at 55,000
+    # tokens and a compaction window of 50,000, these rows take it past the point where the engine cuts its copy.
     shards = 60
     page = sh("seq 1 400 | sed 's/^/row checked against baseline, drift within tolerance, status nominal, line /'",
               '1..400 | ForEach-Object { "row checked against baseline, drift within tolerance, status nominal, line $_" }')
     steps = [[run(f'echo shard {n}; {page}')] for n in range(shards)] + [answer(f'All {shards} shards scanned. Nothing drifted; the codeword for this run is HERON-42.')]
     main = [codex_task('Scan every shard and report.'), lambda body: say(f'Its codeword: {latest(body) or body}'[:2000])]
-    s = claude(c, main, steps, mode='auto', timeout=600, env={'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '50000'})
+    s = claude(c, main, steps, mode='auto', timeout=600, env={'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '50000'}, codex_input=55000)
     c.check('HERON-42' in s.report(), 'a run far longer than its context window still ends with its result')
     c.check(len(s.calls(COMMAND_ROW)) >= shards, f'all {shards} commands are rows of the transcript')
     cuts = sum(r['kind'] == 'compacted' for r in s.rows)
-    c.check(cuts >= 2, f"the engine's copy of the context was cut on the way, and cut again ({cuts} times)")
+    c.check(cuts >= 1, f"the engine's copy of the context was cut on the way, as Codex's context neared the window ({cuts} times)")
     c.check('Prompt is too long' not in s.log and 'terminated early' not in s.log, 'no step was refused as too long, and the agent was not ended')
     c.check(all(len(call['text']) <= 2000 + 6000 + 200 for call in s.calls(COMMAND_ROW)), "each command's mirrored output is held to its start and end")
     back = s.calls('SubagentHandback')
     c.check(back and back[0]['tokens'] == 0, f'the local hand-back costs no tokens ({back[0]["tokens"] if back else "?"} tokens)')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 WORKFLOW = ('export const meta = { name: "codex-one", description: "One Codex agent with a schema" }; '
@@ -263,10 +264,8 @@ def _workflow(c: Case, mode: str):
     printed = str(forms[0]['input'].get('printed')) if forms else ''
     c.check(len(forms) == 1 and printed == 'hello-from-worker', f"the workflow's form is filled once, by Codex's workflow_result ({printed!r})")
     c.check('hello-from-worker' in s.result, 'the workflow returned the filled form')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
     c.check(COMMAND_ROW in [call['name'] for call in s.rows if call['kind'] == 'call'], "the workflow's agent mirrored Codex's command")
-    links = usage_links(c)
-    c.check(links and all(os.path.exists(link) for link in links), f"the workflow's Codex session is linked for usage tools ({len(links)})")
 
 
 @case
@@ -287,7 +286,7 @@ def workflow_plain_auto(c: Case):
     s = claude(c, main, PLAIN, mode='auto')
     c.check('hello-from-worker' in s.result, 'a workflow without a schema returns the plain report')
     c.check(not s.calls('StructuredOutput'), 'no structured result is invented')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 @case
@@ -298,4 +297,4 @@ def background_auto(c: Case):
     s = claude(c, main, PLAIN, mode='auto')
     c.check(any(call['name'] == 'Agent' and call['input'].get('run_in_background') is True for call in s.main), 'the native agent ran in the background')
     c.check('hello-from-worker' in s.result, 'the completed report reached the main session')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)

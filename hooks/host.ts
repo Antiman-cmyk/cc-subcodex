@@ -12,7 +12,6 @@ export type Op =
   | 'serve'
   | 'send'
   | 'leave'
-  | 'links'
   | 'look'
   | 'prune'
   | 'wipe'

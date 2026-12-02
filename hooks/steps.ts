@@ -2,7 +2,7 @@ import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
 import { CALL_PREFIX, CLAUDE_TOOL } from './config'
 import { editCall } from './edits'
-import type { Ev, Run } from './types'
+import type { Ev, Run, Tokens } from './types'
 
 /** A tool-call id for a row the mod writes, unique in the agent's conversation. */
 export function callId(e: TurnStepInput, short: string, what: string): string {
@@ -12,15 +12,27 @@ export function callId(e: TurnStepInput, short: string, what: string): string {
   )
 }
 
-/** The usage of a step the mod wrote: zero, as no Claude request was made. */
-function spent(e: TurnStepInput): NonNullable<TurnStepResult['usage']> {
+/**
+ * The usage of a step the mod wrote: the tokens of Codex's requests it
+ * reports, the cached parts apart from the input as Claude counts them; else
+ * zero. The agent's model (`codexModel`) names whose they are.
+ */
+function usageOf(e: TurnStepInput, spent: Tokens | undefined): NonNullable<TurnStepResult['usage']> {
   return {
     model: e.model,
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_read_input_tokens: 0,
-    cache_creation_input_tokens: 0,
+    input_tokens: spent === undefined ? 0 : Math.max(0, spent.input - spent.cached - spent.cacheWrite),
+    output_tokens: spent?.output ?? 0,
+    cache_read_input_tokens: spent?.cached ?? 0,
+    cache_creation_input_tokens: spent?.cacheWrite ?? 0,
   }
+}
+
+/** Takes the tokens of Codex's requests that no row has reported, summed, for the next row. */
+export function takeSpent(pending: Tokens[]): Tokens | undefined {
+  const taken = pending.splice(0)
+  if (taken.length === 0) return undefined
+  const sum = (key: keyof Tokens): number => taken.reduce((all, one) => all + one[key], 0)
+  return { input: sum('input'), cached: sum('cached'), cacheWrite: sum('cacheWrite'), output: sum('output') }
 }
 
 /** One step that ends in a single tool call. */
@@ -31,8 +43,9 @@ export function* toolStep(
   name: string,
   input: Record<string, unknown>,
   answer: string,
+  spent?: Tokens,
 ): Generator<TurnStepChunk, TurnStepResult> {
-  const usage = spent(e)
+  const usage = usageOf(e, spent)
   yield { kind: 'tool', index: block, id, name }
   yield { kind: 'input', index: block, json: JSON.stringify(input) }
   yield { kind: 'stop', stopReason: 'tool_use', usage }
@@ -50,8 +63,9 @@ export function* toolStep(
 export function* lastStep(
   e: TurnStepInput,
   answer: string,
+  spent?: Tokens,
 ): Generator<TurnStepChunk, TurnStepResult> {
-  const usage = spent(e)
+  const usage = usageOf(e, spent)
   yield { kind: 'stop', stopReason: 'end_turn', usage }
   return {
     turnId: e.turnId,
@@ -72,13 +86,15 @@ export type Ended = { ended: true; block: number; answer: string; own: string }
 /**
  * Writes one step of the agent's transcript from Codex's events, up to the
  * first tool call (a command, an edit, a tool of the session's). Returns that step, or
- * `Ended` where Codex's turn ended first. A command is a row of `commandTool`.
+ * `Ended` where Codex's turn ended first. A command is a row of `commandTool`;
+ * `take` gives the tokens of Codex's requests the step reports.
  */
 export async function* mirror(
   e: TurnStepInput,
   short: string,
   run: Run,
   commandTool: 'Bash' | 'PowerShell' = 'Bash',
+  take: () => Tokens | undefined = () => undefined,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | Ended> {
   let block = 0
   let open: 'text' | 'thinking' | undefined
@@ -130,21 +146,21 @@ export async function* mirror(
         description: ev.description ?? 'Run by Codex',
       }
       run.tools.set(id, ev.id)
-      return yield* toolStep(e, block, id, commandTool, input, answer)
+      return yield* toolStep(e, block, id, commandTool, input, answer, take())
     }
     if (ev.t === 'edit') {
       if (open !== undefined) block++
       const id = callId(e, short, ev.id)
       const { name, input } = editCall(ev)
       run.edits.set(id, ev)
-      return yield* toolStep(e, block, id, name, input, answer)
+      return yield* toolStep(e, block, id, name, input, answer, take())
     }
     if (ev.t === 'ctool') {
       if (open !== undefined) block++
       const id = callId(e, short, `c${run.calls.size}_${String(ev.rpc)}`)
       run.calls.set(id, ev)
       const input = { name: ev.name, arguments: ev.args }
-      return yield* toolStep(e, block, id, CLAUDE_TOOL, input, answer)
+      return yield* toolStep(e, block, id, CLAUDE_TOOL, input, answer, take())
     }
     if (ev.t === 'done') {
       return { ended: true, block: open === undefined ? block : block + 1, answer, own: said.closing !== '' ? said.closing : said.last }

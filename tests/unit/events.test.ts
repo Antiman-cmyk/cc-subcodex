@@ -160,7 +160,7 @@ describe('counts and limits', () => {
   test("a thread's token count", () => {
     const count = (n: number) => ({ totalTokens: n, inputTokens: n - 10, cachedInputTokens: 5, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0 })
     const events = fromThread({ method: 'thread/tokenUsage/updated', params: { threadId: 't', turnId: 'u', tokenUsage: { total: count(300), last: count(100), modelContextWindow: 475000 } } }, newSeen())
-    expect(events).toEqual([{ t: 'usage', tokens: 100 }])
+    expect(events).toEqual([{ t: 'usage', tokens: 100, used: { input: 90, cached: 5, cacheWrite: 0, output: 10 } }])
   })
 
   test("the person's usage limits, each window that is reported", () => {

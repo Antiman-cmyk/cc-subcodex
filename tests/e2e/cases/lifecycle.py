@@ -10,8 +10,8 @@ import re
 import time
 
 from .. import host
-from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, only_synthetic_at_no_cost, running,
-                       until_running, usage_links)
+from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, no_claude_spend, running,
+                       until_running)
 from ..mocks import agent_id, answer, call, latest, results, run, say, sh, use
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
@@ -96,8 +96,6 @@ def killed_session(c: Case):
     seen.stop()
     c.check(seen.at is not None, 'Codex really started the long command')
     c.check(gone(f'sleep {seconds}', 8), "the session's process killed outright: Codex's command does not live on")
-    links = usage_links(c)
-    c.check(links and all(os.path.exists(link) for link in links), f"the agent's Codex session was linked for usage tools as its turn began ({len(links)})")
 
 
 @case
@@ -204,7 +202,7 @@ def workflow_parallel(c: Case):
     c.check(sorted(forms) == sorted([a, b]), f"each agent's form is filled from its own Codex run ({forms})")
     c.check(a in s.result and b in s.result, 'the workflow returned both')
     for rows in s.agents:
-        only_synthetic_at_no_cost(c, s, rows)
+        no_claude_spend(c, s, rows)
     threads = [t for t in codex_threads(c) if t['source'] == 'vscode']
     c.check(len(threads) == 2 and all(t['model'] == CODEX and t['effort'] == 'low' for t in threads),
             "each ran on a Codex thread of its own, on the model and effort its prompt's first line named")
@@ -228,7 +226,7 @@ def workflow_validation(c: Case):
     c.check(forms and forms[-1]['input'] == {'answer': 7, 'meta': {'ok': True}, 'note': 'SCHEMA-OK'} and forms[-1]['error'] is False,
             'the corrected result is accepted, nested and optional properties preserved')
     c.check('SCHEMA-OK' in s.result, 'the workflow returns the accepted object')
-    only_synthetic_at_no_cost(c, s)
+    no_claude_spend(c, s)
 
 
 @case
