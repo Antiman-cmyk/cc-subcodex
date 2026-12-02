@@ -1,6 +1,7 @@
 .DS_Store
 *.log
 .claude-plugin/types/
+/tsconfig.json
 .mcpb-cache/
 node_modules/
 __pycache__/
