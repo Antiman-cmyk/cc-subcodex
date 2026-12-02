@@ -63,6 +63,7 @@ export const newAgent = (
   threadId: undefined,
   conn: undefined,
   limits: new Map(),
+  spent: [],
   turnReport: '',
   unsent: [],
   given: [],

@@ -1,5 +1,5 @@
 import { isEditable } from './edits'
-import type { Ev, Limit, Rpc } from './types'
+import type { Ev, Limit, Rpc, Tokens } from './types'
 
 /** Per thread: messages that were streamed, and those marked as the final answer. */
 export type Seen = { streamed: Set<string>; closing: Set<string> }
@@ -216,8 +216,8 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     return [{ t: 'cmd_output', id: String(params.itemId ?? ''), text: String(params.delta ?? '') }]
   }
   if (message.method === 'thread/tokenUsage/updated') {
-    const last = (params.tokenUsage?.last ?? {}) as { totalTokens?: number }
-    return [{ t: 'usage', tokens: Number(last.totalTokens ?? 0) }]
+    const { tokens, used } = usageOf(params)
+    return [{ t: 'usage', tokens, used }]
   }
   if (message.method === 'turn/plan/updated') {
     const steps = (params.plan ?? []) as { step?: string; status?: string }[]
@@ -271,6 +271,20 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
       : [{ t: 'done' }]
   }
   return []
+}
+
+/**
+ * A thread's latest request to its model (`thread/tokenUsage/updated`): the
+ * tokens it held (`totalTokens`), and what it used. Codex counts the cached
+ * parts within the input, and reasoning within the output.
+ */
+export function usageOf(params: Record<string, unknown>): { tokens: number; used: Tokens } {
+  const last = ((params.tokenUsage as { last?: unknown } | undefined)?.last ?? {}) as Record<string, unknown>
+  const count = (key: string): number => (typeof last[key] === 'number' && Number.isFinite(last[key]) ? Math.max(0, last[key] as number) : 0)
+  return {
+    tokens: count('totalTokens'),
+    used: { input: count('inputTokens'), cached: count('cachedInputTokens'), cacheWrite: count('cacheWriteInputTokens'), output: count('outputTokens') },
+  }
 }
 
 /** One app-server notification about no thread (usage limits, config warnings) -> events. */

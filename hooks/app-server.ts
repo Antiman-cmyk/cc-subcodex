@@ -6,13 +6,11 @@ import {
   PLUGIN,
   RUN_DIR,
   SHARED,
-  UNSHARED,
 } from './config'
-import { loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
+import { checkShared, loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, hostRun } from './host'
 import { trace } from './log'
 import type { Conn, Rpc } from './types'
-import { checkShared, linkSessions } from './usage-links'
 
 // Runs `codex app-server` and speaks its newline-delimited JSON-RPC, through
 // the host operations of host.ts: the server's stdin is a pipe the mod writes
@@ -174,7 +172,6 @@ async function openOnce(
     `${home}/${OWN_CODEX_HOME}`,
     written,
     ...SHARED,
-    ...UNSHARED.map(name => `-${name}`),
     '--',
     bin,
     ...SERVER_ARGS,
@@ -213,6 +210,7 @@ async function openOnce(
     steers: new Map(),
     isUp: false,
     isLoggedIn: false,
+    loginError: undefined,
     isStopped: false,
     hasEnded: false,
     sending: Promise.resolve(),
@@ -230,7 +228,8 @@ async function openOnce(
     await send($, conn, { method: 'initialized' })
     const login = await loginOf($, home)
     if (login !== undefined) {
-      await request($, conn, 'account/login/start', { type: 'chatgptAuthTokens', ...login })
+      const started = await request($, conn, 'account/login/start', { type: 'chatgptAuthTokens', ...login })
+      conn.loginError = started.error?.message
     }
     const account = await request($, conn, 'account/read', {})
     // A provider of its own (an API key) needs no OpenAI login.
@@ -249,7 +248,7 @@ async function openOnce(
   return conn
 }
 
-/** Stops the server (interrupting a turn in flight), removes its pipe and links its new session files. */
+/** Stops the server (interrupting a turn in flight) and removes its pipe. */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
@@ -265,5 +264,4 @@ export async function closeConn(
   conn.hasEnded = true
   conn.kill()
   await hostRun($, 'leave', [conn.fifo]).catch(() => undefined)
-  await linkSessions($, conn.home)
 }

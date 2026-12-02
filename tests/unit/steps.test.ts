@@ -1,8 +1,8 @@
 import type { TurnStepChunk, TurnStepInput } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { mirror } from '../../hooks/steps'
-import type { Ev, Run } from '../../hooks/types'
+import { mirror, takeSpent } from '../../hooks/steps'
+import type { Ev, Run, Tokens } from '../../hooks/types'
 
 // One step of the agent's transcript, written from Codex's events.
 
@@ -26,9 +26,9 @@ const runOf = (events: Ev[]): Run => {
     said: { closing: '', last: '', lastOwn: undefined, lastText: undefined },
   }
 }
-async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash') {
+async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined) {
   const chunks: TurnStepChunk[] = []
-  const walk = mirror(STEP, 'abc123', run, commandTool)
+  const walk = mirror(STEP, 'abc123', run, commandTool, take)
   for (;;) {
     const next = await walk.next()
     if (next.done === true) return { chunks, result: next.value }
@@ -102,7 +102,7 @@ describe('a step written from what Codex does', () => {
   })
 
   test('counts and limits leave no line', async () => {
-    const { chunks, result } = await step(runOf([{ t: 'usage', tokens: 0 }, { t: 'limits', limits: [] }, { t: 'done' }]))
+    const { chunks, result } = await step(runOf([{ t: 'usage', tokens: 0, used: { input: 0, cached: 0, cacheWrite: 0, output: 0 } }, { t: 'limits', limits: [] }, { t: 'done' }]))
     expect(chunks).toEqual([])
     expect('ended' in result && result.answer).toBe('')
   })
@@ -116,5 +116,32 @@ describe('a step written from what Codex does', () => {
     expect(result.toolUses[0]?.name).toBe('mcp__subcodex__claude_tool')
     expect(result.toolUses[0]?.input).toEqual({ name: 'message_parent', arguments: { message: 'halfway there' } })
     expect([...run.calls.values()]).toEqual([asked])
+  })
+})
+
+describe("the tokens of Codex's requests", () => {
+  const spent = (input: number, output: number): Tokens => ({ input, cached: 30, cacheWrite: 10, output })
+
+  test('a row reports them, under the agent\'s model, with the cached parts apart from the input', async () => {
+    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', () => spent(100, 7))
+    expect(!('ended' in result) && result.usage).toEqual({
+      model: '<synthetic>',
+      input_tokens: 60,
+      output_tokens: 7,
+      cache_read_input_tokens: 30,
+      cache_creation_input_tokens: 10,
+    })
+  })
+
+  test('a row with none to report has zero tokens', async () => {
+    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', () => undefined)
+    expect(!('ended' in result) && result.usage).toEqual({ model: '<synthetic>', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  })
+
+  test('all that no row has reported goes to the next, summed', () => {
+    const pending = [spent(100, 1), spent(200, 2)]
+    expect(takeSpent(pending)).toEqual({ input: 300, cached: 60, cacheWrite: 20, output: 3 })
+    expect(pending).toEqual([])
+    expect(takeSpent(pending)).toBe(undefined)
   })
 })

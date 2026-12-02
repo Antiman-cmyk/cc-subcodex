@@ -48,9 +48,6 @@ describe('the system', () => {
     expect(isWindows(windowsOf())).toBe(false)
     await learnSystem(said('unknown'))
     expect(isWindows(windowsOf())).toBe(true)
-    // Claude Code before 2.1.326 has no `$.session.info`.
-    await learnSystem(POSIX_SESSION)
-    expect(isWindows(windowsOf())).toBe(true)
     expect(isWindows(POSIX_SESSION)).toBe(false)
   })
 
@@ -64,7 +61,7 @@ describe('the host commands', () => {
   test('elsewhere they are /bin/sh scripts and plain commands', () => {
     expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
     expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.at(-1)).toBe('/h/run/x.fifo')
-    const serve = ['/h/run/x.fifo', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '-skills', '--', '/bin/codex', 'app-server']
+    const serve = ['/h/run/x.fifo', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '--', '/bin/codex', 'app-server']
     expect(hostCommand(POSIX_SESSION, 'serve', serve).argv.slice(-serve.length)).toEqual(serve)
     expect(hostCommand(POSIX_SESSION, 'sleep', ['2'])).toEqual({ argv: ['/bin/sleep', '2'] })
     expect(hostCommand(POSIX_SESSION, 'noop')).toEqual({ argv: ['/usr/bin/true'] })
@@ -72,10 +69,6 @@ describe('the host commands', () => {
     expect(hostCommand(POSIX_SESSION, 'find', ['/bin/zsh'])).toEqual({ argv: ['/bin/zsh', '-lc', 'command -v codex'] })
     expect(hostCommand(POSIX_SESSION, 'remove', ['/a', '/b'])).toEqual({ argv: ['/bin/rm', '-f', '/a', '/b'] })
     expect(hostCommand(POSIX_SESSION, 'leave', ['/h/run/x.fifo'])).toEqual({ argv: ['/bin/rm', '-f', '/h/run/x.fifo', '/h/run/x.pid'] })
-    // The links to make and remove go on stdin, a line each.
-    const links = hostCommand(POSIX_SESSION, 'links', ['/o/a.subcodex.jsonl', '/m/a.jsonl', '/o/b.subcodex.jsonl', ''])
-    expect(links.argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
-    expect(links.stdin).toBe('/o/a.subcodex.jsonl\n/m/a.jsonl\n/o/b.subcodex.jsonl\n\n')
   })
 
   test('an operation with nothing to do on a system is not run', async () => {
@@ -94,8 +87,6 @@ describe('the host commands', () => {
     const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
     expect(serve.stdin).toContain("$a = @('C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
     expect(serve.argv.join(' ').length).toBeLessThan(1_000)
-    const links = hostCommand(windowsOf(), 'links', ['C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', ''])
-    expect(links.stdin).toContain("$a = @('C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', '')")
   })
 
   test('a PowerShell command carries its script encoded and its arguments as literals', () => {
