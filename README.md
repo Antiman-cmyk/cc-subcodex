@@ -124,7 +124,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | Thinking | Shown live, not kept in the transcript |
 | Live command output | The latest lines, under the running row; the whole output when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
-| The desktop app's Model field | Cannot show Codex models; the model and effort are in the task title, and the agent's row in the agent list adds the tokens of Codex's latest request |
+| The desktop app's Model field | Cannot show Codex models; the model and effort are in the task title |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
 | Code review mode, Codex usage accounting | Not available for native subagents |
 
@@ -157,7 +157,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | `hooks/codex-home.ts` | Finding Codex, login, the config copy and the sandbox options on Windows, skill folders, Claude's instruction files |
 | `hooks/upkeep.ts` | The `/subcodex` command |
 | `hooks/edits.ts` | Codex's edits as Edit and Write rows |
-| `hooks/live.tsx` | Running commands' output under their rows; the tokens of Codex's latest request on its agent's row |
+| `hooks/live.tsx` | Running commands' output under their rows |
 | `hooks/config.ts` | Shared names, paths and limits |
 | `hooks/types.ts` | Shared types |
 | `hooks/log.ts` | Debug log lines (`claude --debug`) |

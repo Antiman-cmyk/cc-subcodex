@@ -1,18 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { LIVE_CHARS, TYPE } from './config'
+import { LIVE_CHARS } from './config'
 
 // The output of Codex's commands while they run, drawn under each running
 // command row (Bash or PowerShell) of a Codex agent; the row's result shows
-// the whole output once the command ends. And the tokens of Codex's latest
-// request, beside its agent's row in the agent list.
+// the whole output once the command ends.
 
 /** The latest output of each running mirrored command, by its row's tool_use_id. */
 const live = atom({ plugin: 'subcodex', key: 'live' } as const, {})
-
-/** The tokens of each Codex agent's latest request to its model, by agent id. */
-const tokens = atom({ plugin: 'subcodex', key: 'tokens' } as const, {})
 
 /** How many of a command's last lines are drawn. */
 const DRAWN_LINES = 5
@@ -31,16 +27,6 @@ export async function dropOutput($: EngineInterface, prefix: string): Promise<vo
   )
 }
 
-/** Keeps the tokens of a Codex agent's latest request. */
-export async function setTokens($: EngineInterface, agentId: string, count: number): Promise<void> {
-  await update($, tokens, now => (now[agentId] === count ? now : { ...now, [agentId]: count }))
-}
-
-/** A token count as the agent list words it. */
-export function tokensText(count: number): string {
-  return count < 1000 ? `${count} tokens` : `${(count / 1000).toFixed(1)}k tokens`
-}
-
 /** The last lines of a command's output, without terminal control codes. */
 export function lastLines(text: string): string[] {
   return text
@@ -53,11 +39,6 @@ export function lastLines(text: string): string[] {
 }
 
 export function registerLive(on: Parameters<Register>[0]): void {
-  // A Codex agent's row in the agent list: the tokens of Codex's latest request after its words.
-  on('ui.render', { component: 'AgentRow', props: { type: TYPE } }, async ($, e, next) => {
-    const count = (await read($, tokens))[e.props.id]
-    return count === undefined ? next(e) : next({ ...e, props: { ...e.props, label: `${e.props.label} · ${tokensText(count)}` } })
-  })
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if ((e.props.tool !== 'Bash' && e.props.tool !== 'PowerShell') || !e.props.isRunning) return next(e)
     const output = (await read($, live))[e.props.tool_use_id]
