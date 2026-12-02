@@ -41,7 +41,7 @@ let saidWindows: boolean | undefined
  */
 export async function learnSystem($: EngineInterface): Promise<void> {
   try {
-    const { platform } = await ($.session as unknown as { info: () => Promise<{ platform?: string }> }).info()
+    const { platform } = await $.session.info()
     saidWindows = platform === undefined || platform === 'unknown' ? undefined : platform === 'windows'
   } catch {
     saidWindows = undefined
