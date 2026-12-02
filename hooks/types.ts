@@ -22,7 +22,7 @@ export type Ev =
   | { t: 'ctool'; rpc: number | string; name: string; args: Record<string, unknown> }
   // Codex compacted its own context, which had reached so many tokens.
   | { t: 'compacted'; tokens?: number }
-  // The tokens Codex's context held at its latest request. Counted, not shown.
+  // The tokens Codex's context held at its latest request: shown beside its agent's row.
   | { t: 'usage'; tokens: number }
   // How much of the person's Codex usage limits is used. Counted, not shown.
   | { t: 'limits'; limits: Limit[] }

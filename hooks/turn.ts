@@ -8,6 +8,7 @@ import { OWN_CODEX_HOME } from './config'
 import { HOST_MISSING, codexSearch } from './host'
 import { fromServer, fromThread, newSeen, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
+import { setTokens } from './live'
 import { trace } from './log'
 import { newRun } from './runs'
 import { activityLine, actorOf, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
@@ -121,7 +122,10 @@ function codexRun(
     for (const ev of events) {
       if (ev.t === 'usage') {
         if (!isUnderWay) continue
-        if (ev.tokens > 0) conn.contextTokens = ev.tokens
+        if (ev.tokens > 0) {
+          conn.contextTokens = ev.tokens
+          await setTokens($, agentId, ev.tokens)
+        }
       }
       await run.push(ev.t === 'compacted' ? { ...ev, tokens: conn.contextTokens } : ev)
       if (ev.t !== 'limits') continue

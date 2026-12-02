@@ -1,6 +1,7 @@
+import type { AgentInfo } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { lastLines } from '../../hooks/live'
+import { lastLines, tokensText } from '../../hooks/live'
 
 // The output of a running command of Codex's, drawn under its Bash row.
 
@@ -58,4 +59,49 @@ test('a running command with no output yet is the row alone', async ($, on) => {
   const ui = await $.ui.mount({ ...rowOf('Bash', true), surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /row/ }))?.text).toBe('the row')
   await ui.unmount()
+})
+
+const AGENT = 'a1b2c3d4'
+const agentRowOf = (type: string) =>
+  ({
+    plugin: 'subcodex',
+    component: 'AgentRow',
+    requestId: AGENT,
+    // The fields the row's words come from; the engine holds the rest.
+    props: { id: AGENT, type, description: 'Fix it', label: 'Fix it · gpt-x · low', status: 'running', rowIds: [AGENT], isHidden: false } as unknown as AgentInfo & {
+      rowIds: string[]
+      isHidden: boolean
+    },
+  }) as const
+
+test('a Codex agent\'s row in the agent list says the tokens of its latest request, on every surface', async ($, on) => {
+  // Stands for the engine, drawing the row's words.
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{String((e.props as { label?: string }).label)}</Text>
+  })
+  on('state.get', () => ({ value: { value: { [AGENT]: 12345 }, version: 1 } }))
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...agentRowOf('subcodex:codex'), surface })
+    expect((await ui.find({ type: 'Text', text: /Fix it/ }))?.text).toBe('Fix it · gpt-x · low · 12.3k tokens')
+    await ui.unmount()
+  }
+  const other = await $.ui.mount({ ...agentRowOf('general-purpose'), surface: 'terminal' })
+  expect((await other.find({ type: 'Text', text: /Fix it/ }))?.text).toBe('Fix it · gpt-x · low')
+  await other.unmount()
+})
+
+test('a Codex agent with no request yet keeps its row as the engine draws it', async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{String((e.props as { label?: string }).label)}</Text>
+  })
+  const ui = await $.ui.mount({ ...agentRowOf('subcodex:codex'), surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /Fix it/ }))?.text).toBe('Fix it · gpt-x · low')
+  await ui.unmount()
+})
+
+test('token counts are worded as the agent list words them', () => {
+  expect(tokensText(950)).toBe('950 tokens')
+  expect(tokensText(12_345)).toBe('12.3k tokens')
 })
