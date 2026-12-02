@@ -213,6 +213,7 @@ async function openOnce(
     steers: new Map(),
     isUp: false,
     isLoggedIn: false,
+    loginError: undefined,
     isStopped: false,
     hasEnded: false,
     sending: Promise.resolve(),
@@ -230,7 +231,8 @@ async function openOnce(
     await send($, conn, { method: 'initialized' })
     const login = await loginOf($, home)
     if (login !== undefined) {
-      await request($, conn, 'account/login/start', { type: 'chatgptAuthTokens', ...login })
+      const started = await request($, conn, 'account/login/start', { type: 'chatgptAuthTokens', ...login })
+      conn.loginError = started.error?.message
     }
     const account = await request($, conn, 'account/read', {})
     // A provider of its own (an API key) needs no OpenAI login.

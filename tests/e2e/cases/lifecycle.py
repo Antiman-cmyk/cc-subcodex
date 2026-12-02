@@ -229,3 +229,14 @@ def workflow_validation(c: Case):
             'the corrected result is accepted, nested and optional properties preserved')
     c.check('SCHEMA-OK' in s.result, 'the workflow returns the accepted object')
     only_synthetic_at_no_cost(c, s)
+
+
+@case
+def login_refused(c: Case):
+    c.plain()
+    # A login Codex cannot use, under a profile whose provider needs one.
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    open(f'{c.home}/.codex/auth.json', 'w').write(json.dumps({'tokens': {'access_token': 'not-a-token', 'account_id': 'acct-x'}}))
+    s = claude(c, [codex_task('Say hello.')], [], config='profile = "chatgpt"\nprofiles.chatgpt.model_provider = "openai"')
+    c.check('Codex could not be logged in' in s.report() and re.search(r'\(Codex: \S', s.report()),
+            f"the agent says Codex refused the login, and Codex's own reason ({s.report()[:240]!r})")

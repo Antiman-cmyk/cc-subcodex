@@ -118,6 +118,8 @@ export type Conn = {
   isUp: boolean
   /** False when the server could not be logged in. */
   isLoggedIn: boolean
+  /** What Codex said when it refused the login. */
+  loginError: string | undefined
   /** True when the agent was stopped while the server was starting. */
   isStopped: boolean
   hasEnded: boolean

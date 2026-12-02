@@ -194,7 +194,7 @@ function codexRun(
     }
     if (!conn.isLoggedIn) {
       await fail(
-        `Codex could not be logged in for this run. The subcodex mod uses the login of your own Codex (${home}/${OWN_CODEX_HOME}/auth.json), and that login is missing or no longer accepted. Open Codex, or run \`codex login\`, then try again.`,
+        `Codex could not be logged in for this run. The subcodex mod uses the login of your own Codex (${home}/${OWN_CODEX_HOME}/auth.json), and that login is missing or no longer accepted${conn.loginError === undefined ? '' : ` (Codex: ${conn.loginError})`}. Open Codex, or run \`codex login\`, then try again.`,
       )
       return
     }
