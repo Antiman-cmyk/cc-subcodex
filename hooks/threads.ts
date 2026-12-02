@@ -78,9 +78,6 @@ export function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
       },
     }
   }
-  if (method === 'currentTime/read') {
-    return { result: { currentTimeAt: Math.floor(Date.now() / 1000) } }
-  }
   return { error: { code: -32601, message: `${method} is not supported by this client` } }
 }
 

@@ -34,17 +34,10 @@ export type Host = Record<Op, (args: readonly string[]) => HostCommand>
 /** Whether the engine said it runs on Windows (`learnSystem`); undefined where it has not said. */
 let saidWindows: boolean | undefined
 
-/**
- * Reads the system the engine runs on (`$.session.info().platform`; `wsl` is
- * Linux). Claude Code before 2.1.326 does not say it.
- */
+/** Reads the system the engine runs on (`$.session.info().platform`; `wsl` is Linux). */
 export async function learnSystem($: EngineInterface): Promise<void> {
-  try {
-    const { platform } = await $.session.info()
-    saidWindows = platform === undefined || platform === 'unknown' ? undefined : platform === 'windows'
-  } catch {
-    saidWindows = undefined
-  }
+  const { platform } = await $.session.info()
+  saidWindows = platform === undefined || platform === 'unknown' ? undefined : platform === 'windows'
 }
 
 /** Whether the mod runs on Windows: as the engine said, else where its folder has a Windows path. */

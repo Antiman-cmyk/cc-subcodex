@@ -48,9 +48,6 @@ describe('the system', () => {
     expect(isWindows(windowsOf())).toBe(false)
     await learnSystem(said('unknown'))
     expect(isWindows(windowsOf())).toBe(true)
-    // Claude Code before 2.1.326 has no `$.session.info`.
-    await learnSystem(POSIX_SESSION)
-    expect(isWindows(windowsOf())).toBe(true)
     expect(isWindows(POSIX_SESSION)).toBe(false)
   })
 
