@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { fromServer, fromThread, inline, newSeen } from '../../hooks/events'
+import { actionsText, fromServer, fromThread, newSeen, subName } from '../../hooks/events'
 import type { Ev } from '../../hooks/types'
 
 // What app-server sends -> what the transcript shows. The messages below are
@@ -187,13 +187,54 @@ describe('how a turn ends', () => {
   })
 })
 
-describe("a sub-agent of Codex's own, in the agent's transcript", () => {
-  test('its words bear its name once a message; its commands are marked as its; its turn ending is not ours', () => {
-    const headed = new Set<string>()
-    expect(inline('/root/counter', headed, { t: 'text', text: 'Counting', id: 's1' })).toEqual([{ t: 'text', text: '[Codex sub-agent /root/counter] Counting', id: 's1', by: '/root/counter' }])
-    expect(inline('/root/counter', headed, { t: 'text', text: ' lines.', id: 's1' })).toEqual([{ t: 'text', text: ' lines.', id: 's1', by: '/root/counter' }])
-    expect(inline('/root/counter', headed, { t: 'cmd', id: 'c1', command: 'wc -l' })).toEqual([{ t: 'cmd', id: 'c1', command: 'wc -l', by: '/root/counter' }])
-    expect(inline('/root/counter', headed, { t: 'done' })).toEqual([])
-    expect(inline('/root/counter', headed, { t: 'thinking', text: 'hm' })).toEqual([])
+describe('the command a row shows', () => {
+  // As codex-cli 0.170.0 on Windows wrote it, its shell's path quoted with its backslashes doubled.
+  const PWSH = '"C:\\\\Users\\\\me\\\\AppData\\\\Local\\\\Microsoft\\\\WindowsApps\\\\pwsh.exe"'
+  const started = (item: Record<string, unknown>) =>
+    fromThread({ method: 'item/started', params: { threadId: 't', item: { type: 'commandExecution', id: 'exec-3', ...item } } }, newSeen())
+
+  test("is Codex's whole command line, its shell and all", () => {
+    const command = `${PWSH} -Command '(Get-Content notes.txt).Count'`
+    expect(started({ command, commandActions: [{ type: 'unknown', command: '(Get-Content notes.txt).Count' }] })).toEqual([{ t: 'cmd', id: 'exec-3', command }])
+  })
+
+  test('with what Codex read it as for its description, where Codex could tell', () => {
+    const command = "/bin/zsh -lc 'cat notes.txt'"
+    expect(started({ command, commandActions: [{ type: 'read', command: 'cat notes.txt', name: 'notes.txt', path: '/w/notes.txt' }] })).toEqual([
+      { t: 'cmd', id: 'exec-3', command, description: 'Read notes.txt' },
+    ])
+  })
+
+  test('what Codex read a command as: what it reads, lists or searches, where it could tell', () => {
+    expect(actionsText([{ type: 'read', command: 'cat a.rs', name: 'a.rs', path: '/w/a.rs' }, { type: 'read', name: 'b.rs' }])).toBe('Read a.rs, Read b.rs')
+    expect(actionsText([{ type: 'listFiles', path: 'src' }])).toBe('List src')
+    expect(actionsText([{ type: 'search', query: 'TODO', path: 'src' }])).toBe('Search TODO in src')
+    expect(actionsText([{ type: 'read', name: 'a.rs' }, { type: 'unknown', command: 'make' }])).toBeUndefined()
+    expect(actionsText([])).toBeUndefined()
+  })
+})
+
+describe('warnings', () => {
+  test('a warning, and a config warning, are each shown once a server, by what they say', () => {
+    expect(fromThread({ method: 'warning', params: { threadId: 't', message: 'flag x is deprecated' } }, newSeen())).toEqual([
+      { t: 'text', text: '[Codex warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
+    ])
+    expect(fromServer({ method: 'configWarning', params: { summary: 'flag x is deprecated', details: null } })).toEqual([
+      { t: 'text', text: '[Codex config warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
+    ])
+  })
+})
+
+describe("Codex's own sub-agents", () => {
+  test('a sub-agent is named by its path below Codex\'s own', () => {
+    expect(subName('/root/counter')).toBe('counter')
+    expect(subName('/root/dialect/check')).toBe('dialect/check')
+    expect(subName(undefined)).toBe('unnamed')
+  })
+
+  test("Codex's tools for its sub-agents (a start, a wait, a message) get no line", () => {
+    for (const tool of ['spawnAgent', 'wait', 'followupTask', 'closeAgent']) {
+      expect(fromThread(completed({ type: 'collabAgentToolCall', id: 'c', tool, status: 'completed', receiverThreadIds: ['t-sub'] }), newSeen())).toEqual([])
+    }
   })
 })

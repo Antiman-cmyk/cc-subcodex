@@ -90,11 +90,9 @@ describe('the host commands', () => {
     expect(decoded(argv.at(-1) ?? '')).toContain("$a = @('C:\\a b\\x.fifo')")
     const removed = hostCommand(windowsOf(), 'remove', ['C:\\a.json', 'C:\\b.json'])
     expect(removed.stdin).toBe('C:\\a.json\nC:\\b.json\n')
-    // A longer script goes on stdin, its arguments with it; the command line reads and runs it.
+    // A longer script goes on stdin, its arguments with it, and the command line stays short.
     const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
-    expect(decoded(serve.argv.at(-1) ?? '')).toContain('[Console]::OpenStandardInput()')
     expect(serve.stdin).toContain("$a = @('C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
-    expect(serve.stdin).toContain('function Walk')
     expect(serve.argv.join(' ').length).toBeLessThan(1_000)
     const links = hostCommand(windowsOf(), 'links', ['C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', ''])
     expect(links.stdin).toContain("$a = @('C:\\o\\a.subcodex.jsonl', 'C:\\m\\a.jsonl', 'C:\\o\\b.subcodex.jsonl', '')")

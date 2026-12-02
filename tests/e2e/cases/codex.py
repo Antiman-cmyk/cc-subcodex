@@ -102,8 +102,8 @@ def outputs_default(c: Case):
     said = s.said()
     c.check('[Codex looked at the image' in said and 'red.png' in said, 'looking at an image is a line')
     c.check('[Codex waited' in said, 'waiting is a line')
-    c.check('[Codex started sub-agent' in said, "a sub-agent's start is a line")
-    c.check(any('sub-agent' in str(call['input'].get('description')) and '3' in call['text'] for call in s.calls(COMMAND_ROW)), "the sub-agent's command is a row marked as its, with its output")
+    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, "a sub-agent's start and end are lines")
+    c.check(not any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), "the sub-agent's own command is not shown")
     c.check(s.report() == 'red, 3', f"the result is the final answer alone, not what Codex said along the way, nor the mod's lines ({s.report()!r})")
 
 

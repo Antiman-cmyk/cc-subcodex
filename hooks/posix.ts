@@ -49,9 +49,13 @@ echo $$ > "\${0%.fifo}.pid" && mkfifo -m 600 "$0" && exec 3<>"$0" || exit 1
 ) </dev/null >/dev/null 2>&1 &
 exec "$@" <&3`
 
-/** Writes stdin to the pipe once it exists, and never to anything but a pipe. $0: the pipe. */
+/**
+ * Writes stdin to the pipe once it exists, and never to anything but a pipe.
+ * $0: the pipe. The shell becomes the writer (`exec`), so ending this process
+ * ends the write.
+ */
 const SEND =
-  'i=0; while [ ! -p "$0" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ -p "$0" ] && cat > "$0"'
+  'i=0; while [ ! -p "$0" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ -p "$0" ] && exec cat > "$0"'
 
 /**
  * Makes and removes links, from stdin: pairs of lines, a link's path and the

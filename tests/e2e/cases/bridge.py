@@ -1,5 +1,5 @@
 """Codex calling a tool the Claude session has connected (the tests' fixture tools): run directly,
-refused by a deny rule, not run in plan mode, and a picture passed on."""
+refused by a deny rule, and a picture passed on."""
 import random
 
 from ..harness import STAMP, Case, case, claude, codex_task, codex_threads
@@ -55,13 +55,6 @@ def bridge_denied_by_rule(c: Case):
     s, stamp = _bridge(c, extra=('--disallowedTools', STAMP))
     c.check(not _ran(s, stamp), "a deny rule of the person's still refuses the tool: it did not run")
     c.check(stamp not in s.report(), 'and Codex has no result of it')
-
-
-@case
-def bridge_plan(c: Case):
-    s, stamp = _bridge(c, mode='plan')
-    c.check(not _ran(s, stamp), 'plan mode: the tool did not run')
-    c.check(any('plan mode' in call['text'] for call in s.calls('claude_tool')), 'and Codex was told why')
 
 
 @case

@@ -1,7 +1,7 @@
 import type { HttpResponse, Register } from 'claude-code'
 
 import { agents } from './agents'
-import { CHECKPOINT, SYNTHETIC } from './config'
+import { CALL_PREFIX, CHECKPOINT, SYNTHETIC } from './config'
 import { trace } from './log'
 
 /** A protocol endpoint owned by this mod; never a remotely served model. */
@@ -99,7 +99,7 @@ export function registerModelMock(on: Parameters<Register>[0]): void {
       agent.isPrepared = true
     }
     trace($, `local protocol: ${request.kind === 'call' ? request.name : request.kind} for ${id}; no Claude request`)
-    return { value: mockResponse(request, local.stream === true, `toolu_subcodex_${++sequence}_${id}`) }
+    return { value: mockResponse(request, local.stream === true, `${CALL_PREFIX}${++sequence}_${id}`) }
   }).catch((_$, e, next) => {
     // An error before next() must not turn this mod into a gate for another
     // agent or plugin. Already forwarded calls are replayed by the engine.

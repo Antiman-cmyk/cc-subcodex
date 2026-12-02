@@ -6,25 +6,16 @@ import { afresh, policyFor, promptFor } from '../../hooks/turn'
 
 describe('how a thread is opened', () => {
   test("the person's own approval policy is left alone; where they set none, Codex asks when it needs more than its sandbox", () => {
-    expect(policyFor('default', true, undefined).approvalPolicy).toBeUndefined()
-    expect(policyFor('default', false, undefined).approvalPolicy).toBe('on-request')
+    expect(policyFor(true, undefined).approvalPolicy).toBeUndefined()
+    expect(policyFor(false, undefined).approvalPolicy).toBe('on-request')
   })
 
-  test("Codex's own reviewer answers a request for leave, as in the person's Codex app", () => {
-    for (const mode of ['default', 'acceptEdits', 'auto', 'bypassPermissions', undefined]) {
-      expect(policyFor(mode, false, 'low').approvalsReviewer).toBe('auto_review')
-    }
-  })
-
-  test('plan mode, and only plan mode, makes the sandbox read-only, and has a request for more come here, to be refused', () => {
-    expect(policyFor('plan', false, undefined)).toMatchObject({ sandbox: 'read-only', approvalsReviewer: 'user' })
-    for (const mode of ['default', 'acceptEdits', 'auto', 'bypassPermissions', undefined]) {
-      expect('sandbox' in policyFor(mode, false, undefined)).toBe(false)
-    }
+  test("Codex's own reviewer answers a request for leave, as in the person's Codex app, and the sandbox is as configured", () => {
+    expect(policyFor(false, undefined)).toEqual({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' })
   })
 
   test("the call's effort is the thread's own setting, so that a review and sub-agents take it too", () => {
-    expect(policyFor('auto', true, 'low')).toEqual({ approvalsReviewer: 'auto_review', config: { model_reasoning_effort: 'low' } })
+    expect(policyFor(true, 'low')).toEqual({ approvalsReviewer: 'auto_review', config: { model_reasoning_effort: 'low' } })
   })
 })
 

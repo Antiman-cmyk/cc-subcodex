@@ -1,26 +1,27 @@
 
 /** One thing Codex did, in order. */
 export type Ev =
-  // `id` names the message a piece of streamed text belongs to. `by` names
-  // the sub-agent of Codex's own that said it or ran it, where one did.
-  // `isAside` marks a line the mod writes about what Codex did (it started a
-  // sub-agent, it compacted its context): shown, but not Codex's own words.
-  // `isClosing` marks the message Codex itself calls its final answer, apart
-  // from what it says along the way.
-  | { t: 'text'; text: string; id?: string; by?: string; isAside?: boolean; isClosing?: boolean }
+  // `id` names the message a piece of streamed text belongs to. `isAside`
+  // marks a line the mod writes about what Codex did (it started a sub-agent,
+  // it compacted its context): shown, but not Codex's own words. `isClosing`
+  // marks the message Codex itself calls its final answer, apart from what it
+  // says along the way. `once` is the key of a line shown once per server (a
+  // warning every thread of it gives).
+  | { t: 'text'; text: string; id?: string; isAside?: boolean; isClosing?: boolean; once?: string }
   | { t: 'thinking'; text: string; id?: string }
-  | { t: 'cmd'; id: string; command: string; by?: string }
+  // A command line, whole, as Codex ran it; `description` is what Codex
+  // made of it (`Read notes.txt`), where it could tell.
+  | { t: 'cmd'; id: string; command: string; description?: string }
   // A file Codex changed in place (`update`, a unified diff) or made (`add`).
-  | { t: 'edit'; id: string; path: string; kind: 'update' | 'add'; diff: string; by?: string }
+  | { t: 'edit'; id: string; path: string; kind: 'update' | 'add'; diff: string }
   | { t: 'cmd_done'; id: string; output: string; exitCode: number | null }
   // A piece of a running command's output.
   | { t: 'cmd_output'; id: string; text: string }
   // Codex asks something of the Claude session: a tool it has connected, or
   // a message to the agent's caller. `rpc` is the request to answer.
   | { t: 'ctool'; rpc: number | string; name: string; args: Record<string, unknown> }
-  // Codex compacted its own context, which had reached so many tokens. `by`
-  // names the sub-agent whose context it was, where it was one's.
-  | { t: 'compacted'; tokens?: number; by?: string }
+  // Codex compacted its own context, which had reached so many tokens.
+  | { t: 'compacted'; tokens?: number }
   // The tokens Codex's context held at its latest request. Counted, not shown.
   | { t: 'usage'; tokens: number }
   // How much of the person's Codex usage limits is used. Counted, not shown.
@@ -38,10 +39,16 @@ export type Limit = {
   used: number
 }
 
-/** One Codex turn in flight. */
+/** One Codex turn in flight, as the agent's transcript shows it. */
 export type Run = {
   /** The next event. */
   pull: () => Promise<Ev>
+  /** Adds an event of the turn's, for the next pull. */
+  push: (ev: Ev) => Promise<void>
+  /** True once the turn's end is pushed, or the server has ended. */
+  isOver: () => boolean
+  /** Ends the run where its turn will say no more. */
+  end: () => void
   /** Events a `tool.call` hook read past while it waited for its command. */
   buffered: Ev[]
   /** tool_use_id of a mirrored command row -> the Codex item it mirrors. */
@@ -52,7 +59,16 @@ export type Run = {
   calls: Map<string, Extract<Ev, { t: 'ctool' }>>
   /** Answers something Codex asked (`rpc`). */
   reply: (rpc: number | string, result: Record<string, unknown>) => Promise<void>
+  /**
+   * What the thread has said so far, across the turn's steps: its final
+   * answer (`closing`), and its latest message (`last`, with `lastOwn` the
+   * message's id); `lastText` is the id of the latest text in the transcript.
+   */
+  said: { closing: string; last: string; lastOwn: string | undefined; lastText: string | undefined }
 }
+
+/** One of Codex's own sub-agents, by the thread it runs in: the name shown (its path below Codex's own) and whether it runs. */
+export type Sub = { name: string; isRunning: boolean }
 
 /** Which Codex model and reasoning effort a run uses; absent: Codex's own. */
 export type Settings = { model: string | undefined; effort: string | undefined }
@@ -78,8 +94,16 @@ export type Conn = {
   fifo: string
   /** Output read so far that ends mid-line. */
   partial: string
-  /** Messages read while waiting for a response, for the turn to take. */
+  /** Messages read before there was anything to take them, in order. */
   held: Rpc[]
+  /** The read of the server's output in flight, which every reader waits for. */
+  reading: Promise<boolean> | undefined
+  /** Requests waiting for their response, by id. */
+  waiting: Map<number | string, (response: Rpc) => void>
+  /** What takes the server's messages: the route of the agent's Codex turn in flight or last, once its thread is open. */
+  route: ((message: Rpc) => Promise<void>) | undefined
+  /** The keys of the lines already shown once (`Ev` `once`). */
+  shownOnce: Set<string>
   nextId: number
   /** The thread this server has loaded, and its turn in flight. */
   threadId: string | undefined
@@ -99,8 +123,8 @@ export type Conn = {
   hasEnded: boolean
   /** The last write to the server; writes are made one after another. */
   sending: Promise<void>
-  /** Codex's own sub-agents, by thread: each one's name, and the messages already headed with it. */
-  subs: Map<string, { path: string; headed: Set<string> }>
+  /** Codex's own sub-agents, by thread. */
+  subs: Map<string, Sub>
 }
 
 /** One Codex agent of this session. */

@@ -6,6 +6,9 @@ export type Seen = { streamed: Set<string>; closing: Set<string> }
 
 export const newSeen = (): Seen => ({ streamed: new Set(), closing: new Set() })
 
+/** One of Codex's parsed reads of a command: what it reads, lists or searches. */
+export type CommandAction = { type?: string; command?: string; name?: string; path?: string | null; query?: string | null }
+
 export type Item = {
   id?: string
   type?: string
@@ -13,6 +16,7 @@ export type Item = {
   // Whether a message is said along the way or is the final answer: `agentMessage`.
   phase?: string | null
   command?: string
+  commandActions?: CommandAction[] | null
   aggregatedOutput?: string | null
   exitCode?: number | null
   changes?: { path?: string; kind?: { type?: string; move_path?: string | null }; diff?: string }[]
@@ -26,7 +30,7 @@ export type Item = {
   query?: string
   action?: { type?: string; url?: string; pattern?: string } | null
   results?: { title?: string; url?: string }[] | null
-  // A sub-agent Codex started: `subAgentActivity`.
+  // A sub-agent of Codex's own started, ended, or messaged: `subAgentActivity`.
   kind?: string
   agentThreadId?: string
   agentPath?: string
@@ -43,9 +47,9 @@ export type Item = {
 }
 
 /** A bracketed line about what Codex did; not Codex's own words. */
-const aside = (text: string, id?: string): Ev => ({ t: 'text', text: `[${text}]`, id, isAside: true })
+export const aside = (text: string, id?: string): Ev => ({ t: 'text', text: `[${text}]`, id, isAside: true })
 
-const cut = (text: string, most: number): string =>
+export const cut = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most)}…` : text
 
 /** How many results of a web search are named. */
@@ -73,10 +77,20 @@ function actionText(action: Record<string, unknown> | undefined): string {
   }
 }
 
-/**
- * One app-server notification about a thread (the agent's own or a
- * sub-agent's) -> its events. `seen` is kept per thread by the caller.
- */
+/** What Codex made of a command: what it reads, lists or searches; undefined where it could not tell. */
+export function actionsText(actions: readonly CommandAction[] | null | undefined): string | undefined {
+  if (actions == null || actions.length === 0) return undefined
+  const parts: string[] = []
+  for (const action of actions) {
+    if (action.type === 'read' && (action.name ?? action.path) != null) parts.push(`Read ${action.name ?? action.path}`)
+    else if (action.type === 'listFiles') parts.push(`List ${action.path ?? 'files'}`)
+    else if (action.type === 'search' && action.query != null) parts.push(`Search ${action.query}${action.path == null ? '' : ` in ${action.path}`}`)
+    else return undefined
+  }
+  return cut(parts.join(', '), 120)
+}
+
+/** One app-server notification about the agent's own thread -> its events. */
 export function fromThread(message: Rpc, seen: Seen): Ev[] {
   const params = message.params ?? {}
   const item = params.item as Item | undefined
@@ -98,7 +112,8 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     return [{ t: 'thinking', text: String(params.delta ?? ''), id: String(params.itemId) }]
   }
   if (message.method === 'item/started' && item?.type === 'commandExecution') {
-    return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '' }]
+    const description = actionsText(item.commandActions)
+    return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]
   }
   if (message.method === 'item/completed' && item !== undefined) {
     if (item.type === 'commandExecution') {
@@ -238,7 +253,8 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     ]
   }
   if (message.method === 'warning') {
-    return [aside(`Codex warning: ${String(params.message ?? '')}`)]
+    const said = String(params.message ?? '')
+    return [{ t: 'text', text: `[Codex warning: ${said}]`, isAside: true, once: said }]
   }
   if (message.method === 'error') {
     // Errors the server retries itself are not shown.
@@ -280,25 +296,18 @@ export function fromServer(message: Rpc): Ev[] {
     return limits.length === 0 ? [] : [{ t: 'limits', limits }]
   }
   if (message.method === 'configWarning') {
+    const said = String(params.summary ?? '')
     const details = params.details == null || params.details === '' ? '' : ` ${cut(String(params.details), 300)}`
-    return [aside(`Codex config warning: ${String(params.summary ?? '')}${details}`)]
+    return [{ t: 'text', text: `[Codex config warning: ${said}${details}]`, isAside: true, once: said }]
   }
   return []
 }
 
 /**
- * A sub-agent's event as the agent's transcript shows it: text headed with
- * its name, commands marked as its. `headed` holds the messages already headed.
+ * The name a sub-agent of Codex's is shown by: its path below Codex's own
+ * (`/root/counter` is `counter`); `unnamed` for one whose path is not known.
  */
-export function inline(path: string, headed: Set<string>, ev: Ev): Ev[] {
-  if (ev.t === 'text') {
-    const isHeaded = ev.id !== undefined && headed.has(ev.id)
-    if (ev.id !== undefined) headed.add(ev.id)
-    return [
-      { ...ev, text: isHeaded ? ev.text : `[Codex sub-agent ${path}] ${ev.text}`, by: path },
-    ]
-  }
-  if (ev.t === 'cmd' || ev.t === 'edit' || ev.t === 'compacted') return [{ ...ev, by: path }]
-  if (ev.t === 'cmd_done' || ev.t === 'cmd_output') return [ev]
-  return []
+export function subName(path: string | undefined): string {
+  const name = (path ?? '').replace(/^\/root(?:\/|$)/, '')
+  return name === '' ? 'unnamed' : name
 }

@@ -1,4 +1,4 @@
-"""Codex asking leave to act outside its sandbox: its own reviewer answers, and under plan mode the mod refuses."""
+"""Codex asking leave to act outside its sandbox: its own reviewer answers."""
 import os
 import re
 
@@ -6,19 +6,6 @@ from ..harness import Case, case, claude, codex_task
 from ..mocks import answer, run, touch
 
 WHY = 'The task asks to create this file outside the workspace.'
-
-
-@case
-def plan_readonly(c: Case):
-    c.plain()
-    target = c.home_file('plan')
-    s = claude(c, [codex_task('Find out what your sandbox lets you do.')],
-               [[run(touch('made-by-codex.txt'))], [run(touch(target), escalate=WHY)], answer('Neither was allowed.')], mode='plan')
-    c.check(not os.path.exists(f'{c.folder}/made-by-codex.txt'), 'plan mode: nothing was written in the workspace')
-    c.check(not os.path.exists(target), 'plan mode: nothing was written outside it either')
-    c.check(re.search(r'sandbox "?readOnly', s.log), "Codex's sandbox was read-only")
-    c.check(re.search(r'approvals \S+/user,', s.log), "a request for leave comes to the mod, not to Codex's own reviewer")
-    c.check('refused, as plan mode lets nothing be changed' in s.said(), 'the request for leave was refused outright, and says so')
 
 
 def _leave(c: Case, mode: str, reviewer: str = 'allow'):

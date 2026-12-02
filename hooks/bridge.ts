@@ -5,9 +5,10 @@ import { PLUGIN, TOOL_RESULT_CHARS } from './config'
 // The tools Codex is given as a client of app-server: the tools the Claude
 // session has connected (MCP servers, connectors, plugins), as deferred tools
 // that Codex's own tool search loads, one namespace per connection; and a
-// message to the agent's caller. Calls run on Claude's side as Codex asks; the
-// engine still applies deny rules. No input schemas are available, so Codex
-// takes the arguments from each tool's description.
+// message to the agent's caller. Calls run on Claude's side as Codex asks, with
+// no permission prompt; a tool a deny rule takes from the session is not
+// offered. No input schemas are available, so Codex takes the arguments from
+// each tool's description.
 
 /** The tool, and the row name, of a message to the caller. */
 export const MESSAGE = 'message_parent'
