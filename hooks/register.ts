@@ -109,7 +109,7 @@ export const register: Register = on => {
     const model = defaults.model ?? 'its own default model'
     const effort = defaults.effort ?? 'its own default effort'
     commandRow = await commandTool($)
-    // Written only by the mod; deferred to keep the main prompt small.
+    // Written only by the mod; offered to Codex agents alone (`tool.offer` below).
     await $.tool.register({
       name: 'checkpoint',
       description:
@@ -349,6 +349,9 @@ export const register: Register = on => {
       throw error
     }
   })
+
+  // The mod's own tools are in a Codex agent's tool list alone.
+  on('tool.offer', { tool: [CHECKPOINT, CLAUDE_TOOL] }, (_$, e) => ({ isOffered: e.subagentType === TYPE }))
 
   // A local boundary between mirrored work and native protocol steps.
   on('tool.call', { tool: CHECKPOINT }, async (_$, e) => {

@@ -166,7 +166,7 @@ Get-ChildItem "$HOME\.codex\sessions" -Recurse -Filter '*.subcodex.jsonl*' -Attr
 | `hooks/windows.ts` | The host operations on Windows: PowerShell 7 scripts |
 | `types/index.d.ts` | The values the mod keeps in the session's state |
 
-The mod registers two tools, both written only by the mod as rows of an agent's transcript: `mcp__subcodex__checkpoint` (separates local protocol steps) and `mcp__subcodex__claude_tool` (Codex using a session tool, sending a message or submitting a workflow result).
+The mod registers two tools, both written only by the mod as rows of an agent's transcript and offered to Codex agents alone: `mcp__subcodex__checkpoint` (separates local protocol steps) and `mcp__subcodex__claude_tool` (Codex using a session tool, sending a message or submitting a workflow result).
 
 Validate, which also type-checks the code and tests against the Mod API types of the `claude` on `PATH` (`--strict` fails on any warning):
 
@@ -203,7 +203,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `mocks.py` | The scripted model APIs, and helpers that write Codex's and the main session's steps |
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
-| `cases/engine.py` | Verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
+| `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix, a review, action lines, context given to Codex, web search |
 | `cases/leave.py` | Requests outside the sandbox: Codex's reviewer |
 | `cases/messages.py` | Messages between Codex and its caller, each way |

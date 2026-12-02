@@ -18,6 +18,17 @@ def _runs(c: Case) -> int:
     return len(open(path).read().split()) if os.path.exists(path) else 0
 
 
+
+@case
+def own_tools_default(c: Case):
+    c.plain()
+    s = claude(c, [call('ToolSearch', query='select:mcp__subcodex__checkpoint,mcp__subcodex__claude_tool'), say('Done.')])
+    searched = any(one['name'] == 'ToolSearch' for one in s.main)
+    tools = sorted({str(tool.get('name')) for one in s.mocks.asked('anthropic') for tool in one['body'].get('tools', [])})
+    c.check(searched and not any(name.startswith('mcp__subcodex__') for name in tools),
+            f"the main session's model searched for the mod's own tools and got none: Codex agents alone are offered them ({[n for n in tools if 'subcodex' in n]})")
+
+
 @case
 def plain_default(c: Case):
     c.plain()
