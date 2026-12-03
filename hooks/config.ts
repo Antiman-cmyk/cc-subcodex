@@ -16,7 +16,7 @@ export const SYNTHETIC = '<synthetic>'
  * The model a Codex agent runs on, as the engine names it: the Codex model,
  * marked as the mod's. The agent's rows report Codex's tokens under it.
  */
-export const codexModel = (model: string | undefined): string => `${model ?? 'codex'} (subcodex)`
+export const codexModel = (model: string | undefined): string => `${model ?? 'codex'}-subcodex`
 
 /** The start of the id of every tool call the mod writes into an agent's conversation. */
 export const CALL_PREFIX = `toolu_${PLUGIN}_`

@@ -38,7 +38,7 @@ def fix_auto(c: Case):
             f"Codex was told the mod's version from plugin.json ({sorted(agents)[:1]})")
     # Each of Codex's requests is answered with 100 tokens in and 10 out (mocks.py).
     requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
-    c.check(reported(s) == {f'{CODEX} (subcodex)': [100 * len(requests), 10 * len(requests)]},
+    c.check(reported(s) == {f'{CODEX}-subcodex': [100 * len(requests), 10 * len(requests)]},
             f"the agent's rows report the tokens of each of Codex's {len(requests)} requests once, under its model ({reported(s)})")
     no_claude_spend(c, s)
 

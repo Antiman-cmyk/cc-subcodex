@@ -331,7 +331,7 @@ def live_case(fn):
 
 def is_codex_model(model) -> bool:
     """Whether a row's model is a Codex model, on a row of the mod's that reports Codex's tokens."""
-    return isinstance(model, str) and model.endswith(' (subcodex)')
+    return isinstance(model, str) and model.endswith('-subcodex')
 
 
 def no_claude_spend(c: Case, s: Session, rows=None) -> None:
