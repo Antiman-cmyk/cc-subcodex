@@ -51,7 +51,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 The agent's loop is run by Claude Code, so the task list, background runs, transcripts and notifications behave as for any subagent. While Codex works, the mod answers each step of the agent from Codex's event stream instead of sending a Claude request:
 
 - Codex's text becomes text rows; its commands become Bash rows (on Windows PowerShell rows, where the session has the PowerShell tool) carrying Codex's real output (nothing is run again), with the latest lines of output shown under the row while a command runs; its edits of files in place and its new files become native Edit and Write rows with the diff (the tools are not run); a delete, a move or a failed edit is a row with the diff.
-- Codex's other actions each get a line: web searches and their results, its own MCP tools, plans, viewing or generating images, waiting, review mode, context compaction, its reviewer's decisions, warnings (each once per server), and usage limits nearly used up.
+- Codex's other actions each get a line: web searches and their results, its own MCP tools, plans, viewing or generating images, waiting, review mode, context compaction, its reviewer's decisions, each run of its hooks (how it ended and what the hook said), warnings (each once per server), and usage limits nearly used up.
 - The work of Codex's own sub-agents is not shown: the Codex agent's transcript says when each starts, by the name Codex gave its task, with its model and effort, and when it finishes or is interrupted, or that it had not finished when Codex's turn ended. Codex manages its sub-agents and takes in their results itself; a request of theirs (a session tool, a question for the person) is answered as Codex's own, in the Codex agent's transcript.
 - When a Codex turn ends, the message Codex marks as its final answer is the agent's result.
 
@@ -201,7 +201,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
-| `cases/codex.py` | A fix and the tokens it reports, a review, action lines, context given to Codex, the person's Codex hooks, web search |
+| `cases/codex.py` | A fix and the tokens it reports, a review, action lines, context given to Codex, the person's Codex hooks and one that blocks a command, web search |
 | `cases/leave.py` | Requests outside the sandbox: Codex's reviewer |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |

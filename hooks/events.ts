@@ -245,6 +245,23 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     const why = review.rationale == null || review.rationale === '' ? '' : `: ${cut(review.rationale, 300)}`
     return [aside(`Codex's own reviewer ${verdict} ${actionText(params.action as Record<string, unknown>)}${risk}${why}`)]
   }
+  if (message.method === 'hook/completed') {
+    // A hook of Codex's config ran: how it ended, and what it said.
+    const hook = (params.run ?? {}) as {
+      id?: string
+      eventName?: string
+      status?: string
+      statusMessage?: string | null
+      entries?: { kind?: string; text?: string }[] | null
+    }
+    const name = (hook.eventName ?? '').replace(/^./, first => first.toUpperCase())
+    const label = hook.statusMessage == null || hook.statusMessage === '' ? '' : ` (${hook.statusMessage})`
+    const ended = hook.status === 'completed' ? 'ran' : (hook.status ?? 'ended')
+    const said = (hook.entries ?? [])
+      .filter(entry => (entry.text ?? '') !== '')
+      .map(entry => `\n- ${entry.kind ?? 'output'}: ${cut(entry.text ?? '', 300)}`)
+    return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`, hook.id)]
+  }
   if (message.method === 'model/rerouted') {
     return [
       aside(

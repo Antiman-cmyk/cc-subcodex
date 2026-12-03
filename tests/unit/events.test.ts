@@ -146,6 +146,28 @@ describe("what Codex does with means of its own", () => {
     expect(fromThread({ method: 'item/autoApprovalReview/started', params: { review: { status: 'inProgress' }, action: { type: 'command' } } }, seen)).toEqual([])
   })
 
+  test('a run of a hook of its config: how it ended, by the name of its event and its label, with what it said', () => {
+    const hook = (run: Record<string, unknown>) =>
+      text(fromThread({ method: 'hook/completed', params: { threadId: 't', turnId: 'u', run: { id: 'pre-tool-use:0:/c/hooks.json:call_2', handlerType: 'command', source: 'user', ...run } } }, newSeen()))
+    expect(hook({ eventName: 'userPromptSubmit', status: 'completed', statusMessage: null, entries: [] })).toBe("[Codex's UserPromptSubmit hook ran]")
+    expect(
+      hook({
+        eventName: 'preToolUse',
+        status: 'blocked',
+        statusMessage: 'lint',
+        entries: [
+          { kind: 'error', text: 'hook exited with code 1' },
+          { kind: 'feedback', text: 'PreToolUse hook failed. This hook is configured to block continuation on failure.' },
+        ],
+      }),
+    ).toBe("[Codex's PreToolUse hook (lint) blocked\n- error: hook exited with code 1\n- feedback: PreToolUse hook failed. This hook is configured to block continuation on failure.]")
+    expect(hook({ eventName: 'postToolUse', status: 'completed', entries: [{ kind: 'warning', text: 'note to user' }, { kind: 'context', text: 'remember X' }] })).toBe(
+      "[Codex's PostToolUse hook ran\n- warning: note to user\n- context: remember X]",
+    )
+    // A run under way says nothing yet.
+    expect(fromThread({ method: 'hook/started', params: { threadId: 't', run: { eventName: 'preToolUse', status: 'running', entries: [] } } }, newSeen())).toEqual([])
+  })
+
   test('review mode, a plan, a compaction', () => {
     const seen = newSeen()
     expect(text(fromThread(completed({ type: 'enteredReviewMode', id: 'r', review: 'current changes' }), seen))).toBe("[Codex's review mode: current changes]")

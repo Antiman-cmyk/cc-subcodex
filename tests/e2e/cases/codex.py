@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, note, patch, run, search, use
+from ..mocks import LINES, answer, note, patch, run, search, touch, use
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -129,6 +129,22 @@ def hooks_default(c: Case):
     s = claude(c, [codex_task('Count the lines of notes.txt.')], [[run(LINES)], answer('notes.txt has 3 lines.')], config=_trusted_hooks(c))
     c.check(s.report() == 'notes.txt has 3 lines.', f'the agent ran ({s.report()!r})')
     c.check(os.path.exists(marker), "a hook of the person's Codex home ran before Codex's command: the trust they gave it in Codex holds")
+    c.check("[Codex's PreToolUse hook ran]" in s.said(), "the hook's run is a line")
+
+
+@case
+def hooks_blocking_default(c: Case):
+    c.plain()
+    target = os.path.join(c.folder, 'made.txt')
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    hook = {'type': 'command', 'command': 'exit 1', 'onFailure': 'block'}
+    json.dump({'hooks': {'PreToolUse': [{'matcher': '', 'hooks': [hook]}]}}, open(f'{c.home}/.codex/hooks.json', 'w'))
+    s = claude(c, [codex_task('Create made.txt.')], [[run(touch(target))], answer('A hook of yours blocked it.')], config=_trusted_hooks(c))
+    c.check(not os.path.exists(target), "the person's failing hook blocked Codex's command")
+    lines = [line for line in s.said().split('[Codex') if line.startswith("'s PreToolUse hook blocked")]
+    c.check(lines and 'error: hook exited with code 1' in lines[0] and 'block continuation' in lines[0],
+            f"the blocked run is a line, with what Codex said of it ({lines[:1]})")
+    c.check(s.report() == 'A hook of yours blocked it.', f'the result is the closing message ({s.report()!r})')
 
 
 def _red_png(path: str) -> None:
