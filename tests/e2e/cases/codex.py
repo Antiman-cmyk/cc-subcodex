@@ -3,11 +3,14 @@ import glob
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import threading
 import zlib
 
+from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
 from ..mocks import LINES, answer, note, patch, run, search, use
 
@@ -79,6 +82,53 @@ def context_default(c: Case):
     c.check(not re.search(r'^\[+\s*"?(mcp_servers|plugins|marketplaces|memories|skills|apps|agents)\b', open(copy).read(), re.M), 'and holds no table that is context')
     links = [path for path in glob.glob(f'{c.home}/.claude/subcodex/codex-home/*') if os.path.islink(path) and os.path.realpath(path) == os.path.realpath(f'{c.home}/.codex/config.toml')]
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
+
+
+def _trusted_hooks(c: Case) -> str:
+    """The person's Codex config once they have trusted the hooks of their Codex home, as Codex writes it: a Codex
+    server on that home lists the hooks and records each one's trust (`hooks.state`). On Windows, where Codex takes
+    the home folder from Windows itself, the server is given the case's Codex home."""
+    env = {**os.environ, 'HOME': c.home}
+    env.pop('CODEX_HOME', None)
+    if host.WINDOWS:
+        env.update({'USERPROFILE': c.home, 'CODEX_HOME': os.path.join(c.home, '.codex')})
+    server = subprocess.Popen([shutil.which('codex') or 'codex', 'app-server'], cwd=c.folder, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
+    timer = threading.Timer(60, server.kill)
+    timer.start()
+
+    def ask(n: int, method: str, params: dict) -> dict:
+        server.stdin.write(json.dumps({'id': n, 'method': method, 'params': params}) + '\n')
+        server.stdin.flush()
+        for line in server.stdout:
+            message = json.loads(line)
+            if message.get('id') == n:
+                return message
+        raise RuntimeError(f'codex app-server ended before it answered {method}')
+
+    try:
+        ask(1, 'initialize', {'clientInfo': {'name': 'subcodex-tests', 'version': '0'}, 'capabilities': {'experimentalApi': True}})
+        server.stdin.write(json.dumps({'method': 'initialized'}) + '\n')
+        hooks = [hook for entry in ask(2, 'hooks/list', {'cwds': [c.folder]})['result']['data'] for hook in entry['hooks']]
+        trust = {hook['key']: {'trusted_hash': hook['currentHash']} for hook in hooks}
+        ask(3, 'config/batchWrite', {'edits': [{'keyPath': 'hooks.state', 'value': trust, 'mergeStrategy': 'upsert'}]})
+    finally:
+        timer.cancel()
+        server.kill()
+        server.wait()
+    return open(f'{c.home}/.codex/config.toml', encoding='utf-8').read()
+
+
+@case
+def hooks_default(c: Case):
+    c.plain()
+    marker = os.path.join(c.folder, 'hooked.txt')
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    hook = {'type': 'command', 'command': f'echo hooked > "{marker}"'}
+    json.dump({'hooks': {'PreToolUse': [{'matcher': '', 'hooks': [hook]}]}}, open(f'{c.home}/.codex/hooks.json', 'w'))
+    s = claude(c, [codex_task('Count the lines of notes.txt.')], [[run(LINES)], answer('notes.txt has 3 lines.')], config=_trusted_hooks(c))
+    c.check(s.report() == 'notes.txt has 3 lines.', f'the agent ran ({s.report()!r})')
+    c.check(os.path.exists(marker), "a hook of the person's Codex home ran before Codex's command: the trust they gave it in Codex holds")
 
 
 def _red_png(path: str) -> None:

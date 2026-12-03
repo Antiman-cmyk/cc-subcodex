@@ -132,6 +132,77 @@ describe('the copy of the Codex config', () => {
   })
 })
 
+describe("the person's trust of their Codex hooks, in the copy", () => {
+  const HASH = 'trusted_hash = "sha256:1"'
+
+  test("names the mod's Codex home for the hooks of the person's, in hooks.json and config.toml; other keys stay", () => {
+    const copy = ownConfig(
+      [
+        '[hooks.state]',
+        '',
+        '[hooks.state."/home/me/.codex/hooks.json:pre_tool_use:0:0"]',
+        HASH,
+        '',
+        '[hooks.state."/home/me/.codex/config.toml:stop:1:0"]',
+        HASH,
+        '',
+        '[hooks.state."/work/repo/.codex/hooks.json:pre_tool_use:0:0"]',
+        HASH,
+        '',
+        '[profiles.x]',
+        'notes = "/home/me/.codex/hooks.json:pre_tool_use:0:0"',
+      ].join('\n'),
+      { own: ['/home/me/.codex', '/real/me/.codex'], mod: '/real/me/.claude/subcodex/codex-home' },
+    )
+    expect(copy).toBe(
+      [
+        '[hooks.state]',
+        '',
+        '[hooks.state."/real/me/.claude/subcodex/codex-home/hooks.json:pre_tool_use:0:0"]',
+        HASH,
+        '',
+        '[hooks.state."/real/me/.claude/subcodex/codex-home/config.toml:stop:1:0"]',
+        HASH,
+        '',
+        '[hooks.state."/work/repo/.codex/hooks.json:pre_tool_use:0:0"]',
+        HASH,
+        '',
+        '[profiles.x]',
+        'notes = "/home/me/.codex/hooks.json:pre_tool_use:0:0"',
+      ].join('\n'),
+    )
+  })
+
+  test('keys of the resolved home, dotted or inline, and Windows paths in either kind of string', () => {
+    const homes = { own: ['C:\\Users\\me/.codex', 'C:\\Users\\me\\.codex'], mod: 'C:\\Users\\me\\.claude\\subcodex\\codex-home' }
+    const copy = ownConfig(
+      [
+        'hooks.state."C:\\\\Users\\\\me\\\\.codex\\\\hooks.json:pre_tool_use:0:0".trusted_hash = "sha256:1"',
+        "[hooks.state.'C:\\Users\\me\\.codex\\hooks.json:post_tool_use:0:0']",
+        HASH,
+        '[hooks]',
+        'state = { "C:/Users/me/.codex/config.toml:stop:0:0" = { trusted_hash = "sha256:2" } }',
+      ].join('\n'),
+      homes,
+    )
+    const mod = 'C:\\\\Users\\\\me\\\\.claude\\\\subcodex\\\\codex-home'
+    expect(copy).toBe(
+      [
+        `hooks.state."${mod}\\\\hooks.json:pre_tool_use:0:0".trusted_hash = "sha256:1"`,
+        `[hooks.state."${mod}\\\\hooks.json:post_tool_use:0:0"]`,
+        HASH,
+        '[hooks]',
+        `state = { "${mod}\\\\config.toml:stop:0:0" = { trusted_hash = "sha256:2" } }`,
+      ].join('\n'),
+    )
+  })
+
+  test('without the homes, the trust is copied as written', () => {
+    const text = '[hooks.state."/home/me/.codex/hooks.json:pre_tool_use:0:0"]\n' + HASH
+    expect(ownConfig(text)).toBe(text)
+  })
+})
+
 describe("the person's Codex defaults", () => {
   test("are the active profile's model and effort, else those set before the first header", () => {
     const profiled = 'model = "A"\nmodel_reasoning_effort = "low"\nprofile = "x"\n\n[profiles.x]\nmodel = "B"\n\n[profiles.y]\nmodel_reasoning_effort = "high"'

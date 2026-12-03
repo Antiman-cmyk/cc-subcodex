@@ -155,19 +155,78 @@ export function defaultsOf(config: string): { defaults: Settings; hasApprovalPol
   }
 }
 
+/** The person's Codex home, as given and with links resolved, and the mod's, with links resolved. */
+export type Homes = { own: readonly string[]; mod: string }
+
+/** A quoted TOML string on a line: basic or literal. */
+const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
+
+/** A hook's trust key: the file of a Codex home the hook is in, then where in it (`<home>/hooks.json:pre_tool_use:0:0`). */
+const HOOK_KEY = /^(.*)[\\/](hooks\.json|config\.toml)(:[^\\/]*)$/
+
+/** A path with one kind of separator and no trailing one, for comparing. */
+const plainPath = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/$/, '')
+
+/**
+ * A line of the config's `hooks` tables with each hook trust key of the
+ * person's Codex home naming the same file of the mod's: Codex keys a hook's
+ * trust by the path of the file it is in.
+ */
+function trustMoved(line: string, { own, mod }: Homes): string {
+  const homes = own.map(plainPath)
+  const separator = mod.includes('\\') ? '\\' : '/'
+  return line.replace(QUOTED, quoted => {
+    let key: string
+    try {
+      key = quoted.startsWith("'") ? quoted.slice(1, -1) : (JSON.parse(quoted) as string)
+    } catch {
+      return quoted
+    }
+    const found = HOOK_KEY.exec(key)
+    if (found === null || !homes.includes(plainPath(found[1] ?? ''))) return quoted
+    return JSON.stringify(`${mod.replace(/[\\/]$/, '')}${separator}${found[2]}${found[3]}`)
+  })
+}
+
 /**
  * The person's Codex config without its context tables and keys (config.ts),
- * including ones set before the first header, inline or dotted.
+ * including ones set before the first header, inline or dotted. With `homes`,
+ * the trust the person gave the hooks of their Codex home (`hooks.state`)
+ * holds for the same hooks in the mod's.
  */
-export function ownConfig(text: string): string {
+export function ownConfig(text: string, homes?: Homes): string {
   const isContext = ({ table, key }: Statement): boolean =>
     table !== ''
       ? CONTEXT_TABLES.includes(headOf(table))
       : key !== undefined && (CONTEXT_TABLES.includes(headOf(key)) || CONTEXT_KEYS.includes(key))
+  const isHooks = ({ table, key }: Statement): boolean =>
+    headOf(table) === 'hooks' || (table === '' && key !== undefined && headOf(key) === 'hooks')
   return statementsOf(text)
     .filter(statement => !isContext(statement))
-    .flatMap(statement => statement.lines)
+    .flatMap(statement =>
+      homes !== undefined && isHooks(statement) ? statement.lines.map(line => trustMoved(line, homes)) : statement.lines,
+    )
     .join('\n')
+}
+
+/**
+ * Where a path lands with links resolved, as Codex resolves `CODEX_HOME`: its
+ * nearest existing folder resolved, then the rest; on Windows with
+ * backslashes. The path as given where nothing resolves.
+ */
+export async function resolvedPath($: EngineInterface, path: string): Promise<string> {
+  const rest: string[] = []
+  for (let at = path; ; ) {
+    const real = (await $.fs.stat(at, { resolve: true }).catch(() => undefined))?.realPath
+    if (real !== undefined) {
+      const joined = [real.replace(/[\\/]$/, ''), ...rest].join('/')
+      return isWindows($) ? joined.replace(/\//g, '\\') : joined
+    }
+    const cut = Math.max(at.lastIndexOf('/'), at.lastIndexOf('\\'))
+    if (cut <= 0) return path
+    rest.unshift(at.slice(cut + 1))
+    at = at.slice(0, cut)
+  }
 }
 
 /**
