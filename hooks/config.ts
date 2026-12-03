@@ -54,7 +54,12 @@ export const ROW_OUTPUT_HEAD = 2_000
 export const ROW_OUTPUT_TAIL = 6_000
 /** How much of a running command's latest output is kept. */
 export const LIVE_CHARS = 4_000
-/** How much of an agent's latest rows its context keeps when compacted. */
-export const KEPT_CHARS = 60_000
+/**
+ * The most prompt tokens of Codex's requests one row reports together; a
+ * larger request is reported alone.
+ */
+export const ROW_TOKENS = 272_000
+/** Starts the line that stands for the rows left out of a compacted Codex agent's context. */
+export const COMPACT_MARK = '[subcodex]'
 /** How much of a Claude tool's result Codex is given. */
 export const TOOL_RESULT_CHARS = 30_000

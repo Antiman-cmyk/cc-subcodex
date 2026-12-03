@@ -1,8 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { findCodex } from './codex-home'
-import { COMPACT_MARK } from './compact'
-import { AGENTS_DIR, TYPE } from './config'
+import { AGENTS_DIR, COMPACT_MARK, TYPE } from './config'
 import type { Agent, Settings } from './types'
 
 /** This session's Codex agents, by agent id. */

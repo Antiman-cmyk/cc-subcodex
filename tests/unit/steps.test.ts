@@ -26,9 +26,9 @@ const runOf = (events: Ev[]): Run => {
     said: { closing: '', last: '', lastOwn: undefined, lastText: undefined },
   }
 }
-async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined) {
+async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean) {
   const chunks: TurnStepChunk[] = []
-  const walk = mirror(STEP, 'abc123', run, commandTool, take)
+  const walk = mirror(STEP, 'abc123', run, commandTool, take, isDue)
   for (;;) {
     const next = await walk.next()
     if (next.done === true) return { chunks, result: next.value }
@@ -143,5 +143,27 @@ describe("the tokens of Codex's requests", () => {
     expect(takeSpent(pending)).toEqual({ input: 300, cached: 60, cacheWrite: 20, output: 3 })
     expect(pending).toEqual([])
     expect(takeSpent(pending)).toBe(undefined)
+  })
+
+  test('with a limit, the oldest that fit in it go to the next row, and a larger one alone', () => {
+    const pending = [spent(100, 1), spent(150, 2), spent(400, 3), spent(50, 4)]
+    expect(takeSpent(pending, 250)?.input).toBe(250)
+    expect(takeSpent(pending, 250)?.input).toBe(400)
+    expect(takeSpent(pending, 250)?.input).toBe(50)
+    expect(pending).toEqual([])
+  })
+
+  test("while more is due, Codex's closing message waits: the step ends before it in a checkpoint", async () => {
+    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', id: 'm1', isClosing: true }])
+    const pending = [spent(100, 1), spent(100, 1)]
+    const take = () => takeSpent(pending, 100)
+    const isDue = () => pending.length > 0
+    const first = (await step(run, 'Bash', take, isDue)).result
+    expect(first).toMatchObject({ answer: '[Sub-agent counter finished]', toolUses: [{ name: 'mcp__subcodex__checkpoint', input: {} }] })
+    expect(first).toMatchObject({ usage: { input_tokens: 60 } })
+    expect((await step(run, 'Bash', take, isDue)).result).toMatchObject({ answer: '', toolUses: [{ name: 'mcp__subcodex__checkpoint' }] })
+    const last = (await step(run, 'Bash', take, isDue)).result
+    expect('ended' in last && last.answer).toBe('All done.')
+    expect(pending).toEqual([])
   })
 })

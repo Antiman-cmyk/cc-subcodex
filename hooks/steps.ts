@@ -1,6 +1,6 @@
 import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import { CALL_PREFIX, CLAUDE_TOOL } from './config'
+import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL } from './config'
 import { editCall } from './edits'
 import type { Ev, Run, Tokens } from './types'
 
@@ -27,9 +27,20 @@ function usageOf(e: TurnStepInput, spent: Tokens | undefined): NonNullable<TurnS
   }
 }
 
-/** Takes the tokens of Codex's requests that no row has reported, summed, for the next row. */
-export function takeSpent(pending: Tokens[]): Tokens | undefined {
-  const taken = pending.splice(0)
+/**
+ * Takes the tokens of Codex's requests that no row has reported, summed, for
+ * the next row: the oldest first, at least one, and no more than fit in
+ * `limit` prompt tokens together.
+ */
+export function takeSpent(pending: Tokens[], limit = Number.POSITIVE_INFINITY): Tokens | undefined {
+  let count = 0
+  let prompt = 0
+  for (const one of pending) {
+    if (count > 0 && prompt + one.input > limit) break
+    prompt += one.input
+    count++
+  }
+  const taken = pending.splice(0, count)
   if (taken.length === 0) return undefined
   const sum = (key: keyof Tokens): number => taken.reduce((all, one) => all + one[key], 0)
   return { input: sum('input'), cached: sum('cached'), cacheWrite: sum('cacheWrite'), output: sum('output') }
@@ -87,7 +98,8 @@ export type Ended = { ended: true; block: number; answer: string; own: string }
  * Writes one step of the agent's transcript from Codex's events, up to the
  * first tool call (a command, an edit, a tool of the session's). Returns that step, or
  * `Ended` where Codex's turn ended first. A command is a row of `commandTool`;
- * `take` gives the tokens of Codex's requests the step reports.
+ * `take` gives the tokens of Codex's requests the step reports. While `isDue`,
+ * Codex's closing message waits: the step ends before it in a checkpoint.
  */
 export async function* mirror(
   e: TurnStepInput,
@@ -95,6 +107,7 @@ export async function* mirror(
   run: Run,
   commandTool: 'Bash' | 'PowerShell' = 'Bash',
   take: () => Tokens | undefined = () => undefined,
+  isDue: () => boolean = () => false,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | Ended> {
   let block = 0
   let open: 'text' | 'thinking' | undefined
@@ -120,6 +133,11 @@ export async function* mirror(
       enter('thinking')
       yield { kind: 'thinking', index: block, text: ev.text }
       continue
+    }
+    if (ev.t === 'text' && ev.isClosing === true && said.closing === '' && isDue()) {
+      run.buffered.unshift(taken)
+      if (open !== undefined) block++
+      return yield* toolStep(e, block, callId(e, short, 'checkpoint'), CHECKPOINT, {}, answer, take())
     }
     if (ev.t === 'text') {
       const isSameBlock = open === 'text'
