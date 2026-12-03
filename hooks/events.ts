@@ -260,6 +260,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     const said = (hook.entries ?? [])
       .filter(entry => (entry.text ?? '') !== '')
       .map(entry => `\n- ${entry.kind ?? 'output'}: ${cut(entry.text ?? '', 300)}`)
+    if (hook.status === 'completed' && said.length === 0) return []
     return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`, hook.id)]
   }
   if (message.method === 'model/rerouted') {

@@ -149,7 +149,10 @@ describe("what Codex does with means of its own", () => {
   test('a run of a hook of its config: how it ended, by the name of its event and its label, with what it said', () => {
     const hook = (run: Record<string, unknown>) =>
       text(fromThread({ method: 'hook/completed', params: { threadId: 't', turnId: 'u', run: { id: 'pre-tool-use:0:/c/hooks.json:call_2', handlerType: 'command', source: 'user', ...run } } }, newSeen()))
-    expect(hook({ eventName: 'userPromptSubmit', status: 'completed', statusMessage: null, entries: [] })).toBe("[Codex's UserPromptSubmit hook ran]")
+    // A run that completed and said nothing gets no line.
+    expect(hook({ eventName: 'userPromptSubmit', status: 'completed', statusMessage: null, entries: [] })).toBe('')
+    expect(hook({ eventName: 'preToolUse', status: 'completed', statusMessage: 'lint', entries: [{ kind: 'context', text: '' }] })).toBe('')
+    expect(hook({ eventName: 'stop', status: 'failed', statusMessage: null, entries: [] })).toBe("[Codex's Stop hook failed]")
     expect(
       hook({
         eventName: 'preToolUse',

@@ -129,7 +129,7 @@ def hooks_default(c: Case):
     s = claude(c, [codex_task('Count the lines of notes.txt.')], [[run(LINES)], answer('notes.txt has 3 lines.')], config=_trusted_hooks(c))
     c.check(s.report() == 'notes.txt has 3 lines.', f'the agent ran ({s.report()!r})')
     c.check(os.path.exists(marker), "a hook of the person's Codex home ran before Codex's command: the trust they gave it in Codex holds")
-    c.check("[Codex's PreToolUse hook ran]" in s.said(), "the hook's run is a line")
+    c.check("[Codex's PreToolUse hook" not in s.said(), "the hook's run, which said nothing, is no line")
 
 
 @case
