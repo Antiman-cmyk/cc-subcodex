@@ -139,7 +139,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 
 | File | Content |
 |---|---|
-| `hooks/register.ts` | Hook entry point |
+| `hooks/register.ts` | Hook entry point; the agent's context compaction without a model |
 | `hooks/steps.ts` | Writes Codex's events as steps of the agent, with the tokens of Codex's requests |
 | `hooks/turn.ts` | A Codex turn: open or resume the thread, a turn or a review, read events, answer server requests |
 | `hooks/threads.ts` | Codex's own sub-agents: the lines about them; server requests and their answers |
@@ -149,7 +149,6 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 | `hooks/agents.ts` | Agent state, settings and persistence |
 | `hooks/model-mock.ts` | Intercepts model requests and supplies local mock responses |
 | `hooks/usage.ts` | Codex usage-limit formatting |
-| `hooks/compact.ts` | Context compaction without a model |
 | `hooks/bridge.ts` | The tools given to Codex |
 | `hooks/codex-home.ts` | Finding Codex, login, the config copy and the sandbox options on Windows, skill folders, Claude's instruction files, the links a session could not make |
 | `hooks/upkeep.ts` | The `/subcodex` command |
