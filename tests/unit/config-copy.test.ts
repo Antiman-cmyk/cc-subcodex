@@ -181,7 +181,7 @@ describe("the person's trust of their Codex hooks, in the copy", () => {
         "[hooks.state.'C:\\Users\\me\\.codex\\hooks.json:post_tool_use:0:0']",
         HASH,
         '[hooks]',
-        'state = { "C:/Users/me/.codex/config.toml:stop:0:0" = { trusted_hash = "sha256:2" } }',
+        'state = { "C:\\\\Users\\\\me\\\\.codex\\\\config.toml:stop:0:0" = { trusted_hash = "sha256:2" } }',
       ].join('\n'),
       homes,
     )
@@ -193,6 +193,29 @@ describe("the person's trust of their Codex hooks, in the copy", () => {
         HASH,
         '[hooks]',
         `state = { "${mod}\\\\config.toml:stop:0:0" = { trusted_hash = "sha256:2" } }`,
+      ].join('\n'),
+    )
+  })
+
+  test('on Windows, a key written with forward slashes, which Codex does not read, stays as written', () => {
+    const homes = { own: ['C:\\Users\\me/.codex', 'C:\\Users\\me\\.codex'], mod: 'C:\\Users\\me\\.claude\\subcodex\\codex-home' }
+    const copy = ownConfig(
+      [
+        "[hooks.state.'C:\\Users\\me\\.codex\\hooks.json:stop:0:0']",
+        HASH,
+        '',
+        "[hooks.state.'C:/Users/me/.codex/hooks.json:stop:0:0']",
+        HASH,
+      ].join('\n'),
+      homes,
+    )
+    expect(copy).toBe(
+      [
+        '[hooks.state."C:\\\\Users\\\\me\\\\.claude\\\\subcodex\\\\codex-home\\\\hooks.json:stop:0:0"]',
+        HASH,
+        '',
+        "[hooks.state.'C:/Users/me/.codex/hooks.json:stop:0:0']",
+        HASH,
       ].join('\n'),
     )
   })

@@ -161,20 +161,19 @@ export type Homes = { own: readonly string[]; mod: string }
 /** A quoted TOML string on a line: basic or literal. */
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 
-/** A hook's trust key: the file of a Codex home the hook is in, then where in it (`<home>/hooks.json:pre_tool_use:0:0`). */
-const HOOK_KEY = /^(.*)[\\/](hooks\.json|config\.toml)(:[^\\/]*)$/
-
-/** A path with one kind of separator and no trailing one, for comparing. */
-const plainPath = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/$/, '')
+/** A hook's trust key: the folder of the file the hook is in, the file, then where in it (`<home>/hooks.json:pre_tool_use:0:0`). */
+const HOOK_KEY = /^(.*[\\/])(hooks\.json|config\.toml)(:[^\\/]*)$/
 
 /**
  * A line of the config's `hooks` tables with each hook trust key of the
- * person's Codex home naming the same file of the mod's: Codex keys a hook's
- * trust by the path of the file it is in.
+ * person's Codex home naming the same file of the mod's. Codex keys a hook's
+ * trust by the path of the file it is in, with the system's separator; a key
+ * written otherwise is not one Codex reads, and stays as written.
  */
 function trustMoved(line: string, { own, mod }: Homes): string {
-  const homes = own.map(plainPath)
   const separator = mod.includes('\\') ? '\\' : '/'
+  const folder = (path: string): string => `${path.replace(/[\\/]/g, separator)}${separator}`
+  const homes = own.map(folder)
   return line.replace(QUOTED, quoted => {
     let key: string
     try {
@@ -183,8 +182,8 @@ function trustMoved(line: string, { own, mod }: Homes): string {
       return quoted
     }
     const found = HOOK_KEY.exec(key)
-    if (found === null || !homes.includes(plainPath(found[1] ?? ''))) return quoted
-    return JSON.stringify(`${mod.replace(/[\\/]$/, '')}${separator}${found[2]}${found[3]}`)
+    if (found === null || !homes.includes(found[1] ?? '')) return quoted
+    return JSON.stringify(`${folder(mod)}${found[2]}${found[3]}`)
   })
 }
 
