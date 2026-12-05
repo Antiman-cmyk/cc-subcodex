@@ -17,15 +17,16 @@ import {
 import { closeConn } from './app-server'
 import { MESSAGE, REMIND, RESULT, runForCodex } from './bridge'
 import { findCodex, keepInstructions } from './codex-home'
-import { compacted } from './compact'
 import {
   CALL_PREFIX,
   CHECKPOINT,
   CLAUDE_TOOL,
+  COMPACT_MARK,
   NAME,
   OWN_CALL,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
+  ROW_TOKENS,
   SYNTHETIC,
   TYPE,
   codexModel,
@@ -222,8 +223,13 @@ export const register: Register = on => {
       if (agentId === undefined || agent === undefined) return yield* next(e)
       isOurs = true
       const short = agentId.slice(-6)
-      // The tokens of Codex's requests that the step this hook writes reports.
-      const take = () => takeSpent(agent.spent)
+      // The tokens of Codex's requests that the step this hook writes reports:
+      // a row's worth, or on the last row of Codex's turn all that is left.
+      const take = () => takeSpent(agent.spent, ROW_TOKENS)
+      const takeAll = () => takeSpent(agent.spent)
+      // More is unreported than the turn's last row can take beside Codex's closing request.
+      const isDue = () =>
+        agent.spent.length > 0 && agent.spent.reduce((sum, one) => sum + one.input, 0) + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
       const mockStep = async function* (request: MockRequest) {
         mockRequests.set(agentId, request)
         try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
@@ -243,7 +249,7 @@ export const register: Register = on => {
           // Codex's closing message alone, as the agent's last words: its result.
           agent.closing = undefined
           yield { kind: 'text', index: 0, text: agent.turnReport }
-          return yield* lastStep(e, agent.turnReport, take())
+          return yield* lastStep(e, agent.turnReport, takeAll())
         }
         if (agent.closing === 'deliver') {
           agent.closing = 'delivered'
@@ -309,40 +315,42 @@ export const register: Register = on => {
         await settle($, agent, relay, false, (await lastError($, agentId)) ?? 'the native tool call did not complete')
       }
 
-      const shown = yield* mirror(e, short, run, commandRow, take)
+      const shown = yield* mirror(e, short, run, commandRow, take, isDue)
       if (!('ended' in shown)) return shown
 
       // The Codex turn is over.
       agent.run = undefined
       agent.turnReport = shown.own.trim()
       trace($, `agent ${short}: Codex turn ${agent.turns} done`)
-      if (next.signal.aborted) return yield* lastStep(e, shown.answer, take())
+      if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
       // The streamed work stays in this step; what follows takes the next.
-      const checkpoint = () =>
-        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
+      const checkpoint = (spent = take()) =>
+        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, spent)
       // Messages sent during the turn that Codex did not take: it goes on with them.
       if (untaken(agent).length > 0) {
         agent.carryOn = 'late'
         return yield* checkpoint()
       }
       if (agent.outputSchema !== undefined) {
-        if (agent.hasResult) return yield* lastStep(e, shown.answer, take())
+        if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
         if (!agent.isReminded) {
           agent.isReminded = true
           agent.carryOn = 'remind'
-        } else agent.closing = 'deliver'
-        return yield* checkpoint()
+          return yield* checkpoint()
+        }
+        agent.closing = 'deliver'
+        return yield* checkpoint(takeAll())
       }
       // A workflow's agent has no hand-back tool: its last words are its result.
       if (agent.mode === 'auto' && !agent.isWorkflow) {
         agent.closing = 'deliver'
-        return yield* checkpoint()
+        return yield* checkpoint(takeAll())
       }
       if (agent.turnReport === '') {
         yield { kind: 'text', index: shown.block, text: NO_REPORT }
-        return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, take())
+        return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
       }
-      if (shown.answer.trim() === agent.turnReport) return yield* lastStep(e, shown.answer, take())
+      if (shown.answer.trim() === agent.turnReport) return yield* lastStep(e, shown.answer, takeAll())
       // The step holds other lines too: Codex's closing message follows alone.
       agent.closing = 'echo'
       return yield* checkpoint()
@@ -466,16 +474,16 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Compacts a Codex agent's context without a model (compact.ts).
+  // Compacts a Codex agent's context without a model: one line in place of
+  // its rows. The saved transcript is whole; Codex compacts its own context.
   on('session.compact', async ($, e, next) => {
     const id = e.agentId
     if (id === undefined) return next(e)
     if (!agents.has(id) && (await typeOf($, id)) !== TYPE) return next(e)
     if (e.trigger === 'precompute') return { skip: 'subcodex cuts a Codex agent\'s context when it is due' }
-    const messages = compacted(e.messages)
-    if (messages === undefined) return { skip: 'subcodex: nothing to leave out yet' }
-    trace($, `agent ${id.slice(-6)}: context cut down, ${e.messages.length} rows to ${messages.length}`)
-    return { messages }
+    trace($, `agent ${id.slice(-6)}: context cut down, ${e.messages.length} rows to 1`)
+    const text = `${COMPACT_MARK} The earlier rows of this agent's transcript are left out of this context. They were Codex at work: what it said, the commands it ran and their output. Codex itself still has all of it, and the saved transcript is whole. Nothing is asked of you by this line.`
+    return { messages: [{ role: 'user', text, toolUses: [] }] }
   })
 
   // The agent's turn is over: interrupt a Codex turn still in flight, close the server.

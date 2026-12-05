@@ -3,13 +3,16 @@ import glob
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import threading
 import zlib
 
+from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, note, patch, run, search, use
+from ..mocks import LINES, answer, note, patch, run, search, touch, use
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -35,7 +38,7 @@ def fix_auto(c: Case):
             f"Codex was told the mod's version from plugin.json ({sorted(agents)[:1]})")
     # Each of Codex's requests is answered with 100 tokens in and 10 out (mocks.py).
     requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
-    c.check(reported(s) == {f'{CODEX} (subcodex)': [100 * len(requests), 10 * len(requests)]},
+    c.check(reported(s) == {f'{CODEX}-subcodex': [100 * len(requests), 10 * len(requests)]},
             f"the agent's rows report the tokens of each of Codex's {len(requests)} requests once, under its model ({reported(s)})")
     no_claude_spend(c, s)
 
@@ -79,6 +82,69 @@ def context_default(c: Case):
     c.check(not re.search(r'^\[+\s*"?(mcp_servers|plugins|marketplaces|memories|skills|apps|agents)\b', open(copy).read(), re.M), 'and holds no table that is context')
     links = [path for path in glob.glob(f'{c.home}/.claude/subcodex/codex-home/*') if os.path.islink(path) and os.path.realpath(path) == os.path.realpath(f'{c.home}/.codex/config.toml')]
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
+
+
+def _trusted_hooks(c: Case) -> str:
+    """The person's Codex config once they have trusted the hooks of their Codex home, as Codex writes it: a Codex
+    server on that home lists the hooks and records each one's trust (`hooks.state`). On Windows, where Codex takes
+    the home folder from Windows itself, the server is given the case's Codex home."""
+    env = {**os.environ, 'HOME': c.home}
+    env.pop('CODEX_HOME', None)
+    if host.WINDOWS:
+        env.update({'USERPROFILE': c.home, 'CODEX_HOME': os.path.join(c.home, '.codex')})
+    server = subprocess.Popen([shutil.which('codex') or 'codex', 'app-server'], cwd=c.folder, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
+    timer = threading.Timer(60, server.kill)
+    timer.start()
+
+    def ask(n: int, method: str, params: dict) -> dict:
+        server.stdin.write(json.dumps({'id': n, 'method': method, 'params': params}) + '\n')
+        server.stdin.flush()
+        for line in server.stdout:
+            message = json.loads(line)
+            if message.get('id') == n:
+                return message
+        raise RuntimeError(f'codex app-server ended before it answered {method}')
+
+    try:
+        ask(1, 'initialize', {'clientInfo': {'name': 'subcodex-tests', 'version': '0'}, 'capabilities': {'experimentalApi': True}})
+        server.stdin.write(json.dumps({'method': 'initialized'}) + '\n')
+        hooks = [hook for entry in ask(2, 'hooks/list', {'cwds': [c.folder]})['result']['data'] for hook in entry['hooks']]
+        trust = {hook['key']: {'trusted_hash': hook['currentHash']} for hook in hooks}
+        ask(3, 'config/batchWrite', {'edits': [{'keyPath': 'hooks.state', 'value': trust, 'mergeStrategy': 'upsert'}]})
+    finally:
+        timer.cancel()
+        server.kill()
+        server.wait()
+    return open(f'{c.home}/.codex/config.toml', encoding='utf-8').read()
+
+
+@case
+def hooks_default(c: Case):
+    c.plain()
+    marker = os.path.join(c.folder, 'hooked.txt')
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    hook = {'type': 'command', 'command': f'echo hooked > "{marker}"'}
+    json.dump({'hooks': {'PreToolUse': [{'matcher': '', 'hooks': [hook]}]}}, open(f'{c.home}/.codex/hooks.json', 'w'))
+    s = claude(c, [codex_task('Count the lines of notes.txt.')], [[run(LINES)], answer('notes.txt has 3 lines.')], config=_trusted_hooks(c))
+    c.check(s.report() == 'notes.txt has 3 lines.', f'the agent ran ({s.report()!r})')
+    c.check(os.path.exists(marker), "a hook of the person's Codex home ran before Codex's command: the trust they gave it in Codex holds")
+    c.check("[Codex's PreToolUse hook" not in s.said(), "the hook's run, which said nothing, is no line")
+
+
+@case
+def hooks_blocking_default(c: Case):
+    c.plain()
+    target = os.path.join(c.folder, 'made.txt')
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    hook = {'type': 'command', 'command': 'exit 1', 'onFailure': 'block'}
+    json.dump({'hooks': {'PreToolUse': [{'matcher': '', 'hooks': [hook]}]}}, open(f'{c.home}/.codex/hooks.json', 'w'))
+    s = claude(c, [codex_task('Create made.txt.')], [[run(touch(target))], answer('A hook of yours blocked it.')], config=_trusted_hooks(c))
+    c.check(not os.path.exists(target), "the person's failing hook blocked Codex's command")
+    lines = [line for line in s.said().split('[Codex') if line.startswith("'s PreToolUse hook blocked")]
+    c.check(lines and 'error: hook exited with code 1' in lines[0] and 'block continuation' in lines[0],
+            f"the blocked run is a line, with what Codex said of it ({lines[:1]})")
+    c.check(s.report() == 'A hook of yours blocked it.', f'the result is the closing message ({s.report()!r})')
 
 
 def _red_png(path: str) -> None:

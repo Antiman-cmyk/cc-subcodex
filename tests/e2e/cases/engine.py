@@ -1,10 +1,12 @@
 """The engine side of the mod: results and hand-backs, edits, questions and answers, Codex's own sub-agents,
 long runs, workflows, background agents."""
+import glob
+import json
 import os
 import re
 
 from .. import host
-from ..harness import COMMAND_ROW, Case, case, claude, codex_task, no_claude_spend
+from ..harness import CODEX, COMMAND_ROW, Case, case, claude, codex_task, no_claude_spend, reported
 from ..mocks import LINES, agent_id, answer, call, latest, note, patch, run, say, sh, use
 
 # Codex's command: it adds a line to ran.txt each time it runs.
@@ -130,6 +132,20 @@ YEAR = sh('date +%Y', 'Get-Date -Format yyyy')
 SYSTEM = sh('uname', '[Environment]::OSVersion.Platform')
 
 
+ROW_TOKENS = 272_000  # hooks/config.ts
+
+
+def _lines(s) -> list[dict]:
+    """The lines of the Codex agent's saved transcript, in order."""
+    paths = glob.glob(f'{s.home}/.claude/projects/*/{s.id}/subagents/**/*.jsonl', recursive=True)
+    return [json.loads(line) for path in sorted(paths) for line in open(path, errors='ignore') if line.strip()]
+
+
+def _prompt(line: dict) -> int:
+    usage = (line.get('message') or {}).get('usage') or {}
+    return sum(usage.get(k) or 0 for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
+
+
 def _subs_shown(s) -> bool:
     """Whether any agent of the session other than the Codex agent has rows the mod wrote."""
     return len(s.agents) != 1
@@ -168,11 +184,22 @@ def subs_auto(c: Case):
               [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
               answer('My sub-agent counted 3 lines.')]
     sub = [[note('Counting the lines of notes.txt.'), run(LINES)], answer('notes.txt has 3 lines.')]
+    # Each of Codex's requests, its sub-agent's too, reports 150,000 tokens in: no two fit in one row.
     s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.')],
-               {'Count the lines of notes.txt with': parent, 'Count the lines of notes.txt.': sub}, mode='auto')
+               {'Count the lines of notes.txt with': parent, 'Count the lines of notes.txt.': sub}, mode='auto', codex_input=150_000)
     c.check(s.report() == 'My sub-agent counted 3 lines.', f"the result is Codex's own closing message (got {s.report()!r})")
     said = s.said()
     c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
+    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and {k.lower(): v for k, v in r['headers'].items()}.get('x-openai-subagent') != 'guardian']
+    c.check(reported(s) == {f'{CODEX}-subcodex': [150_000 * len(requests), 10 * len(requests)]},
+            f"the rows report the tokens of each of Codex's {len(requests)} requests once ({reported(s)})")
+    prompts = {line['message']['id']: _prompt(line) for line in _lines(s) if line.get('type') == 'assistant' and _prompt(line)}
+    c.check(prompts and max(prompts.values()) <= ROW_TOKENS, f'no row reports more than {ROW_TOKENS} tokens in ({sorted(prompts.values())})')
+    checkpoints = [n for n, r in enumerate(s.rows) if r['kind'] == 'call' and r['name'].endswith('checkpoint')]
+    closing = [n for n, r in enumerate(s.rows) if r['kind'] == 'text' and 'My sub-agent counted 3 lines.' in r['text']]
+    c.check(len(closing) == 1 and len([n for n in checkpoints if n < closing[0]]) >= 2,
+            f"checkpoint rows before Codex's closing message take what waited, and the message is written once ({len(checkpoints)} checkpoints)")
+    c.check(not any(r['kind'] == 'compacted' for r in s.rows), "the engine's copy of the context is never cut")
     no_claude_spend(c, s)
 
 
@@ -230,8 +257,9 @@ def subs_more_default(c: Case):
 @case
 def long_auto(c: Case):
     c.plain()
-    # The engine counts the agent's context by the tokens Codex reports: with each of Codex's requests at 55,000
-    # tokens and a compaction window of 50,000, these rows take it past the point where the engine cuts its copy.
+    # The engine counts the agent's context by the tokens of its latest row: with each of Codex's requests at 55,000
+    # tokens and a compaction window of 50,000 (a threshold of 67,000), the last row of Codex's turn, which reports
+    # two requests, takes it past the point where the engine cuts its copy.
     shards = 60
     page = sh("seq 1 400 | sed 's/^/row checked against baseline, drift within tolerance, status nominal, line /'",
               '1..400 | ForEach-Object { "row checked against baseline, drift within tolerance, status nominal, line $_" }')
@@ -241,7 +269,17 @@ def long_auto(c: Case):
     c.check('HERON-42' in s.report(), 'a run far longer than its context window still ends with its result')
     c.check(len(s.calls(COMMAND_ROW)) >= shards, f'all {shards} commands are rows of the transcript')
     cuts = sum(r['kind'] == 'compacted' for r in s.rows)
-    c.check(cuts >= 1, f"the engine's copy of the context was cut on the way, as Codex's context neared the window ({cuts} times)")
+    c.check(cuts >= 1, f"the engine's copy of the context was cut, as the agent's latest row passed the threshold ({cuts} times)")
+    lines = _lines(s)
+    cut = next((n for n, line in enumerate(lines) if line.get('subtype') == 'compact_boundary'), len(lines))
+    after = [line for line in lines[cut + 1:] if line.get('type') in ('user', 'assistant')]
+    first = after[0]['message'].get('content') if after else None
+    c.check(isinstance(first, str) and first.startswith('[subcodex]'), "the cut leaves one line in place of the rows, not the task again")
+    usage = {}
+    for line in lines:
+        if line.get('type') == 'assistant':
+            usage.setdefault(line['message'].get('id'), set()).add(json.dumps(line['message'].get('usage'), sort_keys=True))
+    c.check(all(len(one) == 1 for one in usage.values()), 'no row is written again after the cut with other tokens (usage tools take the last)')
     c.check('Prompt is too long' not in s.log and 'terminated early' not in s.log, 'no step was refused as too long, and the agent was not ended')
     c.check(all(len(call['text']) <= 2000 + 6000 + 200 for call in s.calls(COMMAND_ROW)), "each command's mirrored output is held to its start and end")
     back = s.calls('SubagentHandback')

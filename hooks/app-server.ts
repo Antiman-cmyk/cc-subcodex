@@ -7,7 +7,7 @@ import {
   RUN_DIR,
   SHARED,
 } from './config'
-import { checkShared, loginOf, ownConfig, sandboxChoice, skillRoots } from './codex-home'
+import { checkShared, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, hostRun } from './host'
 import { trace } from './log'
 import type { Conn, Rpc } from './types'
@@ -165,7 +165,9 @@ async function openOnce(
   const fifo = `${home}/${RUN_DIR}/${name}.fifo`
   const config = await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => '')
   const written = `${home}/${CODEX_HOME}/config.toml.${name}`
-  await $.fs.write(written, ownConfig(config)).catch(() => undefined)
+  const own = `${home}/${OWN_CODEX_HOME}`
+  const homes = { own: [own, await resolvedPath($, own)], mod: await resolvedPath($, `${home}/${CODEX_HOME}`) }
+  await $.fs.write(written, ownConfig(config, homes)).catch(() => undefined)
   const serve = hostCommand($, 'serve', [
     fifo,
     `${home}/${CODEX_HOME}`,
