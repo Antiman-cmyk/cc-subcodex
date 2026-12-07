@@ -146,8 +146,6 @@ export type Agent = {
    * cannot read (a workflow's).
    */
   task: string
-  /** True where the agent's first Codex turn is a review, as its call asked. */
-  isReview: boolean
   /** The Codex turn in flight, if one is. */
   run: Run | undefined
   /**

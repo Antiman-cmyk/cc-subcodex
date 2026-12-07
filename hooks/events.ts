@@ -36,8 +36,6 @@ export type Item = {
   agentPath?: string
   model?: string | null
   reasoningEffort?: string | null
-  // What a review of Codex's is of: `enteredReviewMode`.
-  review?: string
   // An image Codex looked at (`imageView`) or made (`imageGeneration`).
   path?: string
   savedPath?: string | null
@@ -175,9 +173,6 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     }
     if (item.type === 'sleep') {
       return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`, item.id)]
-    }
-    if (item.type === 'enteredReviewMode') {
-      return [aside(`Codex's review mode: ${cut(item.review ?? '', 300)}`, item.id)]
     }
     if (item.type === 'contextCompaction') {
       return [{ t: 'compacted' }]

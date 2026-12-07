@@ -1,4 +1,4 @@
-"""Codex at work: a fix, a review, what it shows of its own doings, what context it is given."""
+"""Codex at work: a fix, what it shows of its own doings, what context it is given."""
 import glob
 import json
 import os
@@ -41,21 +41,6 @@ def fix_auto(c: Case):
     c.check(reported(s) == {f'{CODEX}-subcodex': [100 * len(requests), 10 * len(requests)]},
             f"the agent's rows report the tokens of each of Codex's {len(requests)} requests once, under its model ({reported(s)})")
     no_claude_spend(c, s)
-
-
-@case
-def review_default(c: Case):
-    c.git(bug=True)
-    where = os.path.realpath(f'{c.folder}/cart.py')
-    findings = {'findings': [{'title': '[P1] The coupon is applied twice', 'body': 'Each price is discounted, then the sum again.',
-                              'confidence_score': 0.9, 'priority': 1,
-                              'code_location': {'absolute_file_path': where, 'line_range': {'start': 2, 'end': 2}}}],
-                'overall_correctness': 'patch is incorrect', 'overall_explanation': 'The discount is applied twice.', 'overall_confidence_score': 0.9}
-    s = claude(c, [codex_task('', head=f'@codex review model={CODEX}')], [answer(json.dumps(findings))])
-    c.check(re.search(r'\[P[0-3]\]', s.report()) and 'cart.py' in s.report(), 'the result is a review: a finding with a priority tag, on the changed file')
-    c.check("Codex's review mode" in s.said(), 'the transcript says review mode was entered')
-    reviews = [t for t in codex_threads(c) if t['source'] == {'subagent': 'review'}]
-    c.check(reviews and all(t['effort'] == 'low' and t['model'] == CODEX for t in reviews), "the review's own thread ran on the call's model and effort")
 
 
 @case

@@ -144,7 +144,6 @@ export const register: Register = on => {
         "Model: the Agent tool's `model` parameter names Claude models and does not apply here; to choose a Codex model, make the first line of the prompt `@codex model=<id>`" +
         (models.length > 0 ? `, where <id> is one of ${models.join(', ')}. ` : '. ') +
         'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks. ' +
-        "For a review of code changes, and only of code, `@codex review` on that line runs Codex's own review mode, a fixed reviewer that answers with bugs in the change ranked by priority: the rest of the prompt says what to review, and with nothing more it reviews the uncommitted changes. It starts without this conversation, so say there what matters. To have anything else checked (a paper, prose, data, results), give an ordinary task that says what to check and by what standard, without `review`. " +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
       // Command, Edit and Write rows mirror Codex's commands and edits; any other call of them is refused.
@@ -195,7 +194,7 @@ export const register: Register = on => {
     const description =
       tag === '' || e.workflow !== undefined ? e.description : `${e.description} · ${tag}`
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}`)
-    const { isReview, rest: task } = readDirective(e.prompt)
+    const { rest: task } = readDirective(e.prompt)
     const begun = await next({
       ...e,
       ...(description === e.description ? {} : { description }),
@@ -207,7 +206,6 @@ export const register: Register = on => {
       const agent = newAgent(settings, mode, e.cwd)
       agent.caller = e.parentAgentId
       agent.task = task
-      agent.isReview = isReview
       agent.isWorkflow = e.workflow !== undefined
       agents.set(begun.agentId, agent)
       await remember($, begun.agentId, agent)
@@ -291,14 +289,13 @@ export const register: Register = on => {
           // The engine asks for more in a turn whose result has been given.
           return yield* mockStep({ kind: 'error', message: "subcodex: this turn of the Codex agent is over, and it has nothing more to say." })
         }
-        const isReview = agent.turns === 0 ? agent.isReview : carryOn === undefined && readDirective(told.at(-1) ?? '').isReview
         const prompt = carryOn === 'remind' ? REMIND : promptFor(pending, carryOn === 'late' || isSameTurn)
         agent.turns++
         trace(
           $,
           `agent ${short}: Codex turn ${agent.turns}${carryOn === undefined ? '' : ` (${carryOn})`}, settings ${JSON.stringify(agent.settings)}, thread ${agent.threadId}`,
         )
-        agent.run = await startTurn($, agent, agentId, all, pending, prompt, isReview)
+        agent.run = await startTurn($, agent, agentId, all, pending, prompt)
       }
       const run = agent.run
 
