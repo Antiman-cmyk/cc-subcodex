@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 // Harmless tools for the end-to-end tests of the subcodex bridge, standing for
 // ones the session has connected: `stamp` answers `STAMP-<word>-OK`, `picture`
-// a small picture of one color, `poster` the PNG file it is given.
+// a small picture of one color, `poster` the PNG files it is given.
 
 export const NAME = 'mcp__subcodex-fixture__stamp'
 export const PICTURE = 'mcp__subcodex-fixture__picture'
@@ -26,16 +26,17 @@ export const register: Register = on => {
     })
     await $.tool.register({
       name: 'poster',
-      description: 'Returns the PNG file at a path, as a picture. A test fixture; it does nothing else.',
-      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      description: 'Returns the PNG files at the given paths, as pictures. A test fixture; it does nothing else.',
+      inputSchema: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' } } }, required: ['paths'] },
       isDeferred: true,
     })
     return next(e)
   })
   on('tool.call', async ($, e, next) => {
     if ((e.tool as string) === POSTER) {
-      const { base64 } = await $.fs.read(String((e as unknown as Record<string, unknown>).path ?? ''), { as: 'bytes' })
-      return { result: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64 } }] } as never
+      const paths = (e as unknown as Record<string, unknown>).paths as string[]
+      const pictures = await Promise.all(paths.map(path => $.fs.read(path, { as: 'bytes' })))
+      return { result: pictures.map(({ base64 }) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64 } })) } as never
     }
     if ((e.tool as string) === PICTURE) {
       return { result: [{ type: 'text', text: 'Here is the picture.' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: RED } }] } as never

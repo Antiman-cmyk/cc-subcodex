@@ -48,22 +48,24 @@ async function versionOf($: EngineInterface): Promise<string> {
 }
 
 /**
- * Writes one message to the server, in writes of at most `WRITE_CHARS`; the
- * engine makes the writes in the order they are asked for.
+ * Writes one message to the server after those before it, in writes of at
+ * most `WRITE_CHARS`, each once the one before it was taken.
  */
 export async function send($: EngineInterface, conn: Conn, message: Rpc): Promise<void> {
   const token = conn.child
   if (token === undefined) throw new Error('app-server is not running')
   const line = `${JSON.stringify(message)}\n`
-  const writes: Promise<void>[] = []
-  for (let at = 0; at < line.length; ) {
-    let end = Math.min(at + WRITE_CHARS, line.length)
-    // A surrogate pair stays in one write.
-    if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1] ?? '')) end--
-    writes.push($.process.send({ token, text: line.slice(at, end) }))
-    at = end
-  }
-  await Promise.all(writes)
+  const sent = conn.sending.then(async () => {
+    for (let at = 0; at < line.length; ) {
+      let end = Math.min(at + WRITE_CHARS, line.length)
+      // A surrogate pair stays in one write.
+      if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1] ?? '')) end--
+      await $.process.send({ token, text: line.slice(at, end) })
+      at = end
+    }
+  })
+  conn.sending = sent.catch(() => undefined)
+  await sent
 }
 
 /** The next message the server wrote; undefined once it has ended. */
@@ -216,6 +218,7 @@ async function openOnce(
     loginError: undefined,
     isStopped: false,
     hasEnded: false,
+    sending: Promise.resolve(),
     subs: new Map(),
   }
   // The connection is returned even when start-up fails, so that it is closed.

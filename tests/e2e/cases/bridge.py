@@ -1,5 +1,5 @@
 """Codex calling a tool the Claude session has connected (the tests' fixture tools): run directly,
-refused by a deny rule, and a picture passed on, a large one too."""
+refused by a deny rule, and pictures passed on, large ones too."""
 import base64
 import random
 import struct
@@ -83,13 +83,22 @@ def _png(side: int) -> bytes:
 @case
 def bridge_poster(c: Case):
     c.plain()
-    # Over 4 MiB as base64: more than the engine takes in one write to the server's stdin.
-    poster = _png(1100)
-    open(f'{c.folder}/poster.png', 'wb').write(poster)
-    data = base64.b64encode(poster).decode()
-    codex = [[use('poster', namespace=STAMP_NAMESPACE, path='poster.png')],
-             lambda body: answer('whole' if data in ''.join(outputs(body)) else 'no picture came')]
-    s = claude(c, [codex_task("Call the Claude session's poster tool and say whether its picture came whole.")], codex)
+    # Four pictures in one result, each over 4 MiB as base64 (more than the engine takes in one write to the
+    # server's stdin), together over the 16 MiB it holds waiting to be written.
+    paths = [f'poster-{n}.png' for n in range(4)]
+    data = []
+    for path in paths:
+        poster = _png(1100)
+        open(f'{c.folder}/{path}', 'wb').write(poster)
+        data.append(base64.b64encode(poster).decode())
+
+    def reply(body: dict) -> dict:
+        seen = ''.join(outputs(body))
+        return answer('whole' if all(one in seen for one in data) else 'not all came whole')
+
+    codex = [[use('poster', namespace=STAMP_NAMESPACE, paths=paths)], reply]
+    s = claude(c, [codex_task("Call the Claude session's poster tool and say whether its pictures came whole.")], codex)
     rows = [call for call in s.calls('claude_tool') if call['input'].get('name') == POSTER]
-    c.check(rows and 'went to Codex' in rows[0]['text'], 'the tool ran, and its row says its picture went to Codex')
-    c.check(s.report() == 'whole', f'the large picture reached Codex whole ({len(data):,} characters; {s.report()[:80]!r})')
+    c.check(rows and '4 images went to Codex' in rows[0]['text'], 'the tool ran, and its row says its pictures went to Codex')
+    size = sum(map(len, data))
+    c.check(s.report() == 'whole', f'the large pictures reached Codex whole ({size:,} characters; {s.report()[:80]!r})')

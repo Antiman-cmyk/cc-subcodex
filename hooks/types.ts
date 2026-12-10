@@ -129,6 +129,8 @@ export type Conn = {
   /** True when the agent was stopped while the server was starting. */
   isStopped: boolean
   hasEnded: boolean
+  /** The last message written to the server, or being written. */
+  sending: Promise<void>
   /** Codex's own sub-agents, by thread. */
   subs: Map<string, Sub>
 }
