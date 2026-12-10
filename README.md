@@ -4,7 +4,7 @@ A Claude Code mod that adds OpenAI Codex as a native subagent type, `subcodex:co
 
 ## Requirements
 
-- Claude Code, tested with the version in `.github/versions.json` (the Mod API is in early access).
+- Claude Code, tested with the version in `.github/versions.json`.
 - The Codex CLI, tested with the version in `.github/versions.json`, installed and logged in with a ChatGPT account (it uses experimental app-server APIs). An API key saved with `codex login --with-api-key` is not used. To use an API key, define a model provider in `~/.codex/config.toml` that reads the key from an environment variable (`env_key`), and set that variable for Claude Code.
 - macOS, Linux or Windows. On Windows: PowerShell 7 (`pwsh`) installed and on the PATH, in which the mod's own work there runs; Developer Mode on (Settings > System > For developers): the mod links parts of your Codex home (its rules, hooks and sandbox setup) into its own. Where it cannot, `/subcodex` and the agent's transcript say so.
 
@@ -60,7 +60,7 @@ In auto mode, the mod uses a local Messages API response for each `SendMessage`,
 
 The response includes a **simulated classifier acknowledgement** for that exact tool call. No Claude safety review takes place. This prevents the engine from attaching a classifier-unavailable warning to the report or Desktop notification. The report remains Codex's closing message, word for word, without generated hand-off notes. Records are marked `<synthetic>` with zero usage.
 
-The mechanism is scoped to this mod's own agents and pending protocol calls. Unexpected requests are refused rather than sent to a Claude model. It depends on the early-access engine protocol, which CI tests with the Claude Code version in `.github/versions.json`; organization guards that restrict `http.fetch` can make it unavailable.
+The mechanism is scoped to this mod's own agents and pending protocol calls. Unexpected requests are refused rather than sent to a Claude model. It depends on the engine's protocol, which CI tests with the Claude Code version in `.github/versions.json`; organization guards that restrict `http.fetch` can make it unavailable.
 
 ### Workflow schemas
 
