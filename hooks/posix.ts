@@ -18,16 +18,15 @@ const ALIVE = `alive() { ps -p "$(cat "$1.pid" 2>/dev/null)" -o command= 2>/dev/
  * Prepares the mod's Codex home, then runs the server. $0: the pid file; $1:
  * the mod's Codex home, $2: the person's, $3: the new config file; then
  * entries to link, up to `--`; the rest: Codex and its arguments. Removes the
- * pid files of servers no longer running, with the pipes earlier versions of
- * the mod left beside them, and moves the new config into place, before the
- * server starts; removes its own pid file once the server has ended.
+ * pid files of servers no longer running and moves the new config into place,
+ * before the server starts; removes its own pid file once the server has ended.
  */
 const SERVE = `${ALIVE}
 run="\${0%/*}" && home="$1" && own="$2" && new="$3" && shift 3
 mkdir -p "$home" "$run" && chmod 700 "$run"
-for left in "$run"/*.pid "$run"/*.fifo; do
+for left in "$run"/*.pid; do
   [ -e "$left" ] || continue
-  alive "\${left%.*}" || rm -f "\${left%.*}.pid" "\${left%.*}.fifo"
+  alive "\${left%.pid}" || rm -f "$left"
 done
 while [ $# -gt 0 ]; do
   name="$1" && shift
