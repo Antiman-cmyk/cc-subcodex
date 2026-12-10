@@ -59,34 +59,41 @@ describe('the system', () => {
 
 describe('the host commands', () => {
   test('elsewhere they are /bin/sh scripts and plain commands', () => {
-    expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
-    expect(hostCommand(POSIX_SESSION, 'send', ['/h/run/x.fifo']).argv.at(-1)).toBe('/h/run/x.fifo')
-    const serve = ['/h/run/x.fifo', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '--', '/bin/codex', 'app-server']
+    const serve = ['/h/run/x.pid', '/h/mod', '/h/own', '/h/mod/config.toml.x', 'auth.json', '--', '/bin/codex', 'app-server']
+    expect(hostCommand(POSIX_SESSION, 'serve', serve).argv.slice(0, 2)).toEqual(['/bin/sh', '-c'])
     expect(hostCommand(POSIX_SESSION, 'serve', serve).argv.slice(-serve.length)).toEqual(serve)
+    // Its stdin is the server's.
+    expect(hostCommand(POSIX_SESSION, 'serve', serve).stdin).toBeUndefined()
     expect(hostCommand(POSIX_SESSION, 'sleep', ['2'])).toEqual({ argv: ['/bin/sleep', '2'] })
     expect(hostCommand(POSIX_SESSION, 'noop')).toEqual({ argv: ['/usr/bin/true'] })
     expect(hostCommand(POSIX_SESSION, 'version', ['/bin/codex'])).toEqual({ argv: ['/bin/codex', '--version'] })
     expect(hostCommand(POSIX_SESSION, 'find', ['/bin/zsh'])).toEqual({ argv: ['/bin/zsh', '-lc', 'command -v codex'] })
     expect(hostCommand(POSIX_SESSION, 'remove', ['/a', '/b'])).toEqual({ argv: ['/bin/rm', '-f', '/a', '/b'] })
-    expect(hostCommand(POSIX_SESSION, 'leave', ['/h/run/x.fifo'])).toEqual({ argv: ['/bin/rm', '-f', '/h/run/x.fifo', '/h/run/x.pid'] })
+    expect(hostCommand(POSIX_SESSION, 'leave', ['/h/run/x.pid'])).toEqual({ argv: ['/bin/rm', '-f', '/h/run/x.pid'] })
   })
 
   test('an operation with nothing to do on a system is not run', async () => {
-    expect(hostCommand(windowsOf(), 'leave', ['C:\\h\\run\\x.fifo'])).toEqual({ argv: [] })
+    expect(hostCommand(windowsOf(), 'leave', ['C:\\h\\run\\x.pid'])).toEqual({ argv: [] })
     const session = { plugin: windowsOf().plugin, process: { run: async () => Promise.reject(new Error('run')) } } as unknown as EngineInterface
-    expect((await hostRun(session, 'leave', ['C:\\h\\run\\x.fifo'])).exitCode).toBe(0)
+    expect((await hostRun(session, 'leave', ['C:\\h\\run\\x.pid'])).exitCode).toBe(0)
   })
 
   test('on Windows they are PowerShell 7 scripts, their arguments PowerShell literals', () => {
-    const { argv } = hostCommand(windowsOf(), 'send', ['C:\\a b\\x.fifo'])
+    const { argv } = hostCommand(windowsOf(), 'sleep', ['C:\\a b\\x'])
     expect(argv.slice(0, -1)).toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
-    expect(decoded(argv.at(-1) ?? '')).toContain("$a = @('C:\\a b\\x.fifo')")
+    expect(decoded(argv.at(-1) ?? '')).toContain("$a = @('C:\\a b\\x')")
     const removed = hostCommand(windowsOf(), 'remove', ['C:\\a.json', 'C:\\b.json'])
     expect(removed.stdin).toBe('C:\\a.json\nC:\\b.json\n')
     // A longer script goes on stdin, its arguments with it, and the command line stays short.
-    const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
-    expect(serve.stdin).toContain("$a = @('C:\\run\\x.fifo', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
-    expect(serve.argv.join(' ').length).toBeLessThan(1_000)
+    const look = hostCommand(windowsOf(), 'look', ['C:\\Users\\p\\.claude\\subcodex'])
+    expect(look.stdin).toContain("$a = @('C:\\Users\\p\\.claude\\subcodex')")
+    expect(look.argv.join(' ').length).toBeLessThan(1_000)
+    // The server's helper takes no stdin, which is the server's: its script and arguments are on the command line,
+    // well within the 32,767 characters Windows takes.
+    const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
+    expect(serve.stdin).toBeUndefined()
+    expect(decoded(serve.argv.at(-1) ?? '')).toContain("$a = @('C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
+    expect(serve.argv.join(' ').length).toBeLessThan(24_000)
   })
 
   test('a PowerShell command carries its script encoded and its arguments as literals', () => {

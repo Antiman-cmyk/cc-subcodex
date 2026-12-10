@@ -1,3 +1,4 @@
+import type { Child } from 'claude-code'
 
 /** One thing Codex did, in order. */
 export type Ev =
@@ -87,14 +88,16 @@ export type Rpc = {
   error?: { code?: number; message?: string }
 }
 
-/** A running app-server and the pipe its stdin is. */
+/** A running app-server, held open by the engine on its stdin and output. */
 export type Conn = {
   /** The person's home directory. */
   home: string
+  /** The server's child, once it has started. */
+  child: Child | undefined
   /** The next piece of the server's output; `done` once it has ended. */
   next: () => Promise<{ done?: boolean; value?: { stream: string; text: string } }>
-  kill: () => void
-  fifo: string
+  /** The file that names the server's process while it runs. */
+  pidFile: string
   /** Output read so far that ends mid-line. */
   partial: string
   /** Messages read before there was anything to take them, in order. */
@@ -126,8 +129,6 @@ export type Conn = {
   /** True when the agent was stopped while the server was starting. */
   isStopped: boolean
   hasEnded: boolean
-  /** The last write to the server; writes are made one after another. */
-  sending: Promise<void>
   /** Codex's own sub-agents, by thread. */
   subs: Map<string, Sub>
 }

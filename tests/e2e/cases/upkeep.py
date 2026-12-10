@@ -1,5 +1,5 @@
-"""The mod's own housekeeping: `/subcodex` and its cleaning, the pipes of servers no longer running, the agent
-records."""
+"""The mod's own housekeeping: `/subcodex` and its cleaning, the pid files of servers no longer running, the
+agent records."""
 import glob
 import json
 import os
@@ -12,8 +12,8 @@ from ..mocks import LINES, answer, run, say
 
 
 def _pipe(c: Case, name: str, pid: int) -> str:
-    """A server's pipe and pid file in the case's home, as the mod lays them out; returns their path without suffix.
-    On Windows the pipe is not a file: the pid file alone is laid out."""
+    """A server's pid file in the case's home, as the mod lays it out, and elsewhere than Windows the pipe earlier
+    versions of the mod kept beside it; returns their path without suffix."""
     folder = f'{c.home}/.claude/subcodex/run'
     os.makedirs(folder, exist_ok=True)
     if not host.WINDOWS:

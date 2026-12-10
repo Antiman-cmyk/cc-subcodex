@@ -90,7 +90,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 - **Usage**: a Codex agent runs on the model `<Codex model>-subcodex`, and the rows the mod writes for it report the tokens of Codex's requests, its sub-agents' included, the cached parts as cache reads and writes. Each request is reported once, in order: a row takes those that came in since the rows before, up to 272,000 prompt tokens together (a larger request alone), and the rest wait for the next rows. Before Codex's closing message, checkpoint rows take what is still waiting, and the row of the closing message reports what is left. Claude Code shows them as the agent's tokens and counts no cost for them; usage tools that read Claude Code's transcripts, such as codeburn, list them under that model and price them as the Codex model. A row with nothing to report records zero tokens, and the rows of the local responses (auto mode) are `<synthetic>`. Codex usage counts against your Codex account.
 - **Configuration used**: default model and effort, sandbox and network access, approval policy, feature flags, personality, `rules`, hooks (`hooks.json` and those in the config) with the trust you gave them in Codex, and on Windows the sandbox that `codex sandbox setup` set up. `~/.codex/config.toml` is copied at each start, without the parts that add context.
 - **Not used**: the global `AGENTS.md`, Codex's own skills and plugins, MCP servers from the config, memories, sub-agent roles and global instructions; memories and chronicle are disabled and the notify program is not run. A project's own `AGENTS.md` and project skills still apply.
-- **Login**: the access token in `~/.codex/auth.json` is read at each server start and passed to the server in memory, through a pipe only you can read (`~/.claude/subcodex/run/`; on Windows a named pipe, `\\.\pipe\subcodex-<name>`, that only you can open). If the token has expired, open Codex once.
+- **Login**: the access token in `~/.codex/auth.json` is read at each server start and passed to the server in memory, on its standard input. If the token has expired, open Codex once.
 - **Context**: Codex manages and compacts its own context. Claude Code counts the context it keeps for the agent by the agent's latest row, which stays under its compaction threshold; should it fill anyway, the mod compacts it without a model to one line, and the transcript shows "Conversation compacted"; the saved transcript is unaffected. Command output in transcript rows keeps the first 2,000 and last 6,000 characters.
 
 ## `/subcodex`
@@ -203,8 +203,8 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `cases/leave.py` | Requests outside the sandbox: Codex's reviewer |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
-| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, a deny rule |
-| `cases/upkeep.py` | `/subcodex` and its cleaning, pipes of servers no longer running, agent records |
+| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, a large picture, a deny rule |
+| `cases/upkeep.py` | `/subcodex` and its cleaning, pid files of servers no longer running, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, Codex's reviewer |
 
 ### Following new releases

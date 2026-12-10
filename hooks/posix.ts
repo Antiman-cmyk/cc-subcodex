@@ -4,33 +4,30 @@ import type { Host } from './host'
 // The mod's host work on macOS and Linux: `/bin/sh` scripts, and commands run
 // by their argument vectors.
 //
-// A spawned child's stdin can be written only once, so the server's stdin is
-// a named pipe (mode 600, in a folder of mode 700) that it holds open itself;
-// each message is one `cat` into the pipe. A watcher process stops the server
-// when the process that started it is gone. It holds the pipe open until the
-// server has ended and the pipe is removed, so that a write after the server's
-// end does not wait for a reader. A pid file beside the pipe, written first,
-// names the server's process (`ALIVE`).
+// The server runs under the shell that prepared its Codex home, and reads its
+// stdin from the engine, which holds it open (`$.process.open`). A pid file in
+// the run folder (mode 700) names that shell while the server runs (`ALIVE`).
 
 /**
- * A shell function: whether a pipe's server is running. $1: the pipe's path
- * without `.fifo`; the pid file there names a process that runs app-server.
+ * A shell function: whether a pid file's server is running. $1: the pid
+ * file's path without `.pid`; the file names a process that runs app-server.
  */
 const ALIVE = `alive() { ps -p "$(cat "$1.pid" 2>/dev/null)" -o command= 2>/dev/null | grep -q app-server; }`
 
 /**
- * Prepares the mod's Codex home, then runs the server. $0: the pipe; $1: the
- * mod's Codex home, $2: the person's, $3: the new config file; then entries to
- * link, up to `--`; the rest: Codex and its arguments. Removes the pipes and
- * pid files of servers no longer running, and moves the new config into
- * place, before the server starts.
+ * Prepares the mod's Codex home, then runs the server. $0: the pid file; $1:
+ * the mod's Codex home, $2: the person's, $3: the new config file; then
+ * entries to link, up to `--`; the rest: Codex and its arguments. Removes the
+ * pid files of servers no longer running, with the pipes earlier versions of
+ * the mod left beside them, and moves the new config into place, before the
+ * server starts; removes its own pid file once the server has ended.
  */
 const SERVE = `${ALIVE}
 run="\${0%/*}" && home="$1" && own="$2" && new="$3" && shift 3
 mkdir -p "$home" "$run" && chmod 700 "$run"
-for left in "$run"/*.fifo "$run"/*.pid; do
+for left in "$run"/*.pid "$run"/*.fifo; do
   [ -e "$left" ] || continue
-  alive "\${left%.*}" || rm -f "\${left%.*}.fifo" "\${left%.*}.pid"
+  alive "\${left%.*}" || rm -f "\${left%.*}.pid" "\${left%.*}.fifo"
 done
 while [ $# -gt 0 ]; do
   name="$1" && shift
@@ -40,21 +37,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -f "$new" ] && mv -f "$new" "$home/config.toml"
-echo $$ > "\${0%.fifo}.pid" && mkfifo -m 600 "$0" && exec 3<>"$0" || exit 1
-(
-  while kill -0 "$PPID" 2>/dev/null && kill -0 "$$" 2>/dev/null; do sleep 2; done
-  kill "$$" 2>/dev/null
-  rm -f "$0" "\${0%.fifo}.pid"
-) </dev/null >/dev/null 2>&1 &
-exec "$@" <&3`
-
-/**
- * Writes stdin to the pipe once it exists, and never to anything but a pipe.
- * $0: the pipe. The shell becomes the writer (`exec`), so ending this process
- * ends the write.
- */
-const SEND =
-  'i=0; while [ ! -p "$0" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ -p "$0" ] && exec cat > "$0"'
+echo $$ > "$0" || exit 1
+"$@"
+code=$?
+rm -f "$0"
+exit $code`
 
 // `/subcodex`. Script arguments: $0 the mod's folder; `PRUNE` also $1, an age
 // in days.
@@ -69,8 +56,8 @@ echo "size=$(du -sh "$0" 2>/dev/null | cut -f1 | tr -d ' ')"
 ls "$home"/*.sqlite >/dev/null 2>&1 && echo "state=$(du -ch "$home"/*.sqlite* 2>/dev/null | tail -1 | cut -f1 | tr -d ' ')"
 echo "records=$(find "$0/agents" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
 servers=0
-for pipe in "$0"/run/*.fifo; do
-  [ -p "$pipe" ] && alive "\${pipe%.fifo}" && servers=$((servers + 1))
+for file in "$0"/run/*.pid; do
+  [ -f "$file" ] && alive "\${file%.pid}" && servers=$((servers + 1))
 done
 echo "servers=$servers"`
 
@@ -93,9 +80,8 @@ const sh = (script: string) => (args: readonly string[]) => ({ argv: ['/bin/sh',
 
 export const POSIX: Host = {
   serve: sh(SERVE),
-  send: sh(SEND),
-  // A stopped server's pipe and pid file.
-  leave: ([fifo = '']) => ({ argv: ['/bin/rm', '-f', fifo, fifo.replace(/\.fifo$/, '.pid')] }),
+  // A stopped server's pid file.
+  leave: ([pid = '']) => ({ argv: ['/bin/rm', '-f', pid] }),
   look: sh(LOOK),
   prune: sh(PRUNE),
   wipe: sh(WIPE),

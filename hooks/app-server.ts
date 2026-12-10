@@ -6,15 +6,16 @@ import {
   PLUGIN,
   RUN_DIR,
   SHARED,
+  WRITE_CHARS,
 } from './config'
 import { checkShared, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, hostRun } from './host'
 import { trace } from './log'
 import type { Conn, Rpc } from './types'
 
-// Runs `codex app-server` and speaks its newline-delimited JSON-RPC, through
-// the host operations of host.ts: the server's stdin is a pipe the mod writes
-// each message to (`send`).
+// Runs `codex app-server` and speaks its newline-delimited JSON-RPC: the
+// engine holds the server open (`$.process.open`), and the mod writes each
+// message to its stdin (`send`) and reads its output.
 
 /** What the server is started with, after the Codex binary. */
 const SERVER_ARGS = [
@@ -46,14 +47,23 @@ async function versionOf($: EngineInterface): Promise<string> {
   return version ?? 'unknown'
 }
 
-/** Writes one message to the server, after any write still in flight. */
+/**
+ * Writes one message to the server, in writes of at most `WRITE_CHARS`; the
+ * engine makes the writes in the order they are asked for.
+ */
 export async function send($: EngineInterface, conn: Conn, message: Rpc): Promise<void> {
-  const sent = conn.sending.then(() => hostRun($, 'send', [conn.fifo], { stdin: `${JSON.stringify(message)}\n` }))
-  conn.sending = sent.then(
-    () => undefined,
-    () => undefined,
-  )
-  await sent
+  const token = conn.child
+  if (token === undefined) throw new Error('app-server is not running')
+  const line = `${JSON.stringify(message)}\n`
+  const writes: Promise<void>[] = []
+  for (let at = 0; at < line.length; ) {
+    let end = Math.min(at + WRITE_CHARS, line.length)
+    // A surrogate pair stays in one write.
+    if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1] ?? '')) end--
+    writes.push($.process.send({ token, text: line.slice(at, end) }))
+    at = end
+  }
+  await Promise.all(writes)
 }
 
 /** The next message the server wrote; undefined once it has ended. */
@@ -162,14 +172,14 @@ async function openOnce(
   cwd: string,
 ): Promise<Conn> {
   const name = Math.random().toString(36).slice(2, 12)
-  const fifo = `${home}/${RUN_DIR}/${name}.fifo`
+  const pidFile = `${home}/${RUN_DIR}/${name}.pid`
   const config = await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => '')
   const written = `${home}/${CODEX_HOME}/config.toml.${name}`
   const own = `${home}/${OWN_CODEX_HOME}`
   const homes = { own: [own, await resolvedPath($, own)], mod: await resolvedPath($, `${home}/${CODEX_HOME}`) }
   await $.fs.write(written, ownConfig(config, homes)).catch(() => undefined)
   const serve = hostCommand($, 'serve', [
-    fifo,
+    pidFile,
     `${home}/${CODEX_HOME}`,
     `${home}/${OWN_CODEX_HOME}`,
     written,
@@ -179,25 +189,16 @@ async function openOnce(
     ...SERVER_ARGS,
     ...sandboxChoice($, config),
   ])
-  const child = $.process.spawn({
-    argv: serve.argv,
-    ...(serve.stdin === undefined ? {} : { input: serve.stdin }),
-    env: { CODEX_HOME: `${home}/${CODEX_HOME}` },
-  })
-  // The child starts at its first pull; that pull goes to the first reader.
-  let first: ReturnType<typeof child.next> | undefined = child.next()
   const conn: Conn = {
     home,
+    child: undefined,
     next: async () => {
-      const pull = first ?? child.next()
-      first = undefined
-      const piece = await pull
-      return piece.done === true ? { done: true } : { value: piece.value }
+      if (conn.child === undefined) return { done: true }
+      const piece = await $.process.read({ token: conn.child })
+      if ('exit' in piece) return { done: true }
+      return { value: { stream: piece.stream, text: 'text' in piece ? piece.text : '' } }
     },
-    kill: () => {
-      void child.return({ code: null, signal: null }).catch(() => undefined)
-    },
-    fifo,
+    pidFile,
     partial: '',
     held: [],
     reading: undefined,
@@ -215,11 +216,11 @@ async function openOnce(
     loginError: undefined,
     isStopped: false,
     hasEnded: false,
-    sending: Promise.resolve(),
     subs: new Map(),
   }
   // The connection is returned even when start-up fails, so that it is closed.
   try {
+    conn.child = (await $.process.open({ argv: serve.argv, env: { CODEX_HOME: `${home}/${CODEX_HOME}` } })).token
     const greeted = await request($, conn, 'initialize', {
       clientInfo: { name: PLUGIN, title: PLUGIN, version: await versionOf($) },
       capabilities: { experimentalApi: true },
@@ -250,7 +251,7 @@ async function openOnce(
   return conn
 }
 
-/** Stops the server (interrupting a turn in flight) and removes its pipe. */
+/** Stops the server (interrupting a turn in flight) and removes its pid file. */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
@@ -264,6 +265,6 @@ export async function closeConn(
     }).catch(() => undefined)
   }
   conn.hasEnded = true
-  conn.kill()
-  await hostRun($, 'leave', [conn.fifo]).catch(() => undefined)
+  if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
+  await hostRun($, 'leave', [conn.pidFile]).catch(() => undefined)
 }
