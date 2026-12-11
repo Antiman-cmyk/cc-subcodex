@@ -200,7 +200,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix and the tokens it reports, action lines, context given to Codex, the person's Codex hooks and one that blocks a command, web search |
-| `cases/leave.py` | Requests outside the sandbox: Codex's reviewer |
+| `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
 | `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, large pictures, a deny rule |
