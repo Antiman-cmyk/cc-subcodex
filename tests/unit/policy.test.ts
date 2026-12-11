@@ -14,7 +14,7 @@ describe('how a thread is opened', () => {
     expect(policyFor(false, undefined)).toEqual({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' })
   })
 
-  test("the call's effort is the thread's own setting, so that a review and sub-agents take it too", () => {
+  test("the call's effort is the thread's own setting, so that sub-agents take it too", () => {
     expect(policyFor(true, 'low')).toEqual({ approvalsReviewer: 'auto_review', config: { model_reasoning_effort: 'low' } })
   })
 })

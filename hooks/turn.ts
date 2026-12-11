@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { REVIEW_CHANGES, merged, remember, untaken } from './agents'
+import { merged, remember, untaken } from './agents'
 import { closeConn, isAbort, openConn, request, send } from './app-server'
 import { CODEX_BRIEF, RESULT, toolsFor } from './bridge'
 import { claudeInstructions, findCodex } from './codex-home'
@@ -33,8 +33,8 @@ function failedRun(text: string): Run {
 
 /**
  * Thread settings: requests for leave go to Codex's own reviewer
- * (`auto_review`). The effort is also set on the thread, which a review and
- * Codex's sub-agents run by.
+ * (`auto_review`). The effort is also set on the thread, which Codex's
+ * sub-agents run by.
  */
 export function policyFor(hasApprovalPolicy: boolean, effort: string | undefined): Record<string, unknown> {
   return {
@@ -52,7 +52,6 @@ const SILENT = [
   'agentMessage',
   'collabAgentToolCall',
   'dynamicToolCall',
-  'exitedReviewMode',
 ]
 
 /**
@@ -78,8 +77,8 @@ export function promptFor(pending: string[], isLate: boolean): string {
 }
 
 /**
- * A Codex turn on the agent's thread, started on its first pull: a turn on
- * `prompt`, or a review. `said` is all the agent was told, oldest first.
+ * A Codex turn on the agent's thread, started on its first pull, on
+ * `prompt`. `said` is all the agent was told, oldest first.
  * The server's messages come to its route, those of Codex's sub-agents'
  * threads too (threads.ts).
  */
@@ -91,7 +90,6 @@ function codexRun(
   cwd: string,
   said: string[],
   prompt: string,
-  isReview: boolean,
 ): Run {
   const seen = newSeen()
   /** True once this turn has started; earlier token counts are a resumed thread's. */
@@ -249,23 +247,14 @@ function codexRun(
         `thread ${id}: model ${opened?.result?.model}, approvals ${opened?.result?.approvalPolicy}/${opened?.result?.approvalsReviewer}, sandbox ${JSON.stringify(opened?.result?.sandbox?.type ?? opened?.result?.sandbox)}`,
       )
     }
-    const begun = isReview && agent.outputSchema === undefined
-      ? await request($, conn, 'review/start', {
-          threadId: conn.threadId,
-          target:
-            prompt.trim() === REVIEW_CHANGES
-              ? { type: 'uncommittedChanges' }
-              : { type: 'custom', instructions: prompt },
-          delivery: 'inline',
-        })
-      : await request($, conn, 'turn/start', {
-          threadId: conn.threadId,
-          input: [{ type: 'text', text: isReview && agent.outputSchema !== undefined ? `Review the code changes as requested: ${asked}. Submit the findings with the workflow_result tool.` : asked, text_elements: [] }],
-          ...(model === undefined ? {} : { model }),
-          ...(effort === undefined ? {} : { effort }),
-        })
+    const begun = await request($, conn, 'turn/start', {
+      threadId: conn.threadId,
+      input: [{ type: 'text', text: asked, text_elements: [] }],
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+    })
     if (begun.error !== undefined) {
-      await fail(`Codex could not start the ${isReview ? 'review' : 'turn'}: ${begun.error.message ?? 'unknown error'}`)
+      await fail(`Codex could not start the turn: ${begun.error.message ?? 'unknown error'}`)
       return
     }
     conn.turnId = begun.result?.turn?.id as string | undefined
@@ -328,7 +317,7 @@ export async function steer(
 /**
  * Starts the agent's next Codex turn on its server, opening one if none is up.
  * `said` is all the agent was told, oldest first; `pending` the messages the
- * turn gives Codex, as `prompt`; `isReview` makes it a review.
+ * turn gives Codex, as `prompt`.
  */
 export async function startTurn(
   $: EngineInterface,
@@ -337,7 +326,6 @@ export async function startTurn(
   said: string[],
   pending: string[],
   prompt: string,
-  isReview: boolean,
 ): Promise<Run> {
   agent.limits.clear()
   agent.unsent = merged(agent.unsent, pending)
@@ -357,7 +345,7 @@ export async function startTurn(
       `Codex could not be started: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
-  const run = codexRun($, agent, agentId, agent.conn, cwd, said, prompt, isReview)
+  const run = codexRun($, agent, agentId, agent.conn, cwd, said, prompt)
   const pull = run.pull
   run.pull = async () => {
     const ev = await pull()

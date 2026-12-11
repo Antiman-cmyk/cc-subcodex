@@ -33,7 +33,7 @@ export const DATA_DIR = `.claude/${PLUGIN}`
 export const CODEX_HOME = `${DATA_DIR}/codex-home`
 /** One record per Codex agent (`<agent id>.json`): the thread it goes on in. */
 export const AGENTS_DIR = `${DATA_DIR}/agents`
-/** Pipes to running app-servers (mode 700). */
+/** The pid files of running app-servers (mode 700). */
 export const RUN_DIR = `${DATA_DIR}/run`
 /** Entries of the person's Codex home linked into the mod's; the `.sandbox` ones hold Codex's Windows sandbox setup. */
 export const SHARED = ['rules', 'hooks.json', 'packages', 'models_cache.json', '.sandbox', '.sandbox-bin', '.sandbox-secrets']
@@ -63,3 +63,5 @@ export const ROW_TOKENS = 272_000
 export const COMPACT_MARK = '[subcodex]'
 /** How much of a Claude tool's result Codex is given. */
 export const TOOL_RESULT_CHARS = 30_000
+/** The most characters written to a server's stdin at once: at most 3 MiB of UTF-8, of the 4 MiB one write takes. */
+export const WRITE_CHARS = 1_048_576

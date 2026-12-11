@@ -24,9 +24,9 @@ describe("Codex's messages", () => {
     const seen = newSeen()
     fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Hi' } }, seen)
     expect(fromThread(completed({ type: 'agentMessage', id: 'm1', text: 'Hi' }), seen)).toEqual([])
-    // One that did not (a review's result) is said when it completes.
-    expect(fromThread(completed({ type: 'agentMessage', id: 'm9', text: 'Review comment', phase: null }), seen)).toEqual([
-      { t: 'text', text: 'Review comment', id: 'm9' },
+    // One that did not is said when it completes.
+    expect(fromThread(completed({ type: 'agentMessage', id: 'm9', text: 'Whole', phase: null }), seen)).toEqual([
+      { t: 'text', text: 'Whole', id: 'm9' },
     ])
   })
 })
@@ -171,9 +171,8 @@ describe("what Codex does with means of its own", () => {
     expect(fromThread({ method: 'hook/started', params: { threadId: 't', run: { eventName: 'preToolUse', status: 'running', entries: [] } } }, newSeen())).toEqual([])
   })
 
-  test('review mode, a plan, a compaction', () => {
+  test('a plan, a compaction', () => {
     const seen = newSeen()
-    expect(text(fromThread(completed({ type: 'enteredReviewMode', id: 'r', review: 'current changes' }), seen))).toBe("[Codex's review mode: current changes]")
     expect(text(fromThread({ method: 'turn/plan/updated', params: { explanation: null, plan: [{ step: 'Read', status: 'completed' }, { step: 'Fix', status: 'inProgress' }, { step: 'Test', status: 'pending' }] } }, seen))).toBe(
       "[Codex's plan]\n- [x] Read\n- [ ] Fix (in progress)\n- [ ] Test",
     )

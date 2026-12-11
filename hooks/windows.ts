@@ -3,16 +3,11 @@ import type { Host } from './host'
 
 // The mod's host work on Windows, in PowerShell 7 (`pwsh`).
 //
-// The server's stdin is a named pipe, `\\.\pipe\subcodex-<name>`, that only
-// the person can open; `<name>` comes from the pipe path the mod keeps
-// (`<run folder>/<name>.fifo`, which is no file on Windows). A helper process
-// starts the server with its stdin redirected, and copies each connection to
-// the pipe into it; the server's own output goes straight to the mod. Each
-// message is one connection, made only to a pipe of the person's own account.
-// The helper holds the server's pid file (`<name>.pid`) open, and the file is
-// deleted when the helper ends, however it ends: a pid file held open is a
-// server at work. Links are symbolic links (Developer Mode, or an
-// administrator).
+// A helper process starts the server on its own stdin and output, which the
+// engine holds open (`$.process.open`), and waits for it to end. The helper
+// holds the server's pid file (`<name>.pid`) open, and the file is deleted
+// when the helper ends, however it ends: a pid file held open is a server at
+// work. Links are symbolic links (Developer Mode, or an administrator).
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -92,20 +87,18 @@ function Sessions($modHome) {
 `
 
 /**
- * Prepares the mod's Codex home, then runs the server. $a: the pipe's path, the
- * mod's Codex home, the person's, the new config file; then entries to link,
- * up to `--`; the rest: Codex and its arguments.
+ * Prepares the mod's Codex home, then runs the server. $a: the pid file's
+ * path, the mod's Codex home, the person's, the new config file; then entries
+ * to link, up to `--`; the rest: Codex and its arguments.
  *
- * Makes the pipe folder the person's alone, removes the pid files no helper
- * holds, and moves the new config into place. Then makes the pipe, starts the
- * server, writes and holds its pid file, and copies each connection into the
- * server's stdin until the server ends; once the process that started the
- * helper is gone, closes the server's stdin, and after 5 seconds ends the
- * server and what it started.
+ * Makes the run folder the person's alone, removes the pid files no helper
+ * holds, and moves the new config into place. Then starts the server on the
+ * helper's own stdin and output, writes and holds its pid file, and waits for
+ * the server to end.
  */
 const SERVE = String.raw`
-$base = (Full $a[0]) -replace '\.fifo$', ''
-$run = [IO.Path]::GetDirectoryName($base); $modHome = Full $a[1]; $own = Full $a[2]; $new = Full $a[3]
+$pidPath = Full $a[0]
+$run = [IO.Path]::GetDirectoryName($pidPath); $modHome = Full $a[1]; $own = Full $a[2]; $new = Full $a[3]
 $at = [Array]::IndexOf($a, '--', 4)
 if ($at -lt 0) { exit 1 }
 [void][IO.Directory]::CreateDirectory($modHome)
@@ -130,58 +123,21 @@ foreach ($name in @($a | Select-Object -Skip 4 -First ($at - 4))) {
   }
 }
 try { if ([IO.File]::Exists($new)) { [IO.File]::Move($new, (Join-Path $modHome 'config.toml'), $true) } } catch {}
-$pipeName = 'subcodex-' + [IO.Path]::GetFileName($base)
 try {
-  $pipe = [IO.Pipes.NamedPipeServerStream]::new($pipeName, [IO.Pipes.PipeDirection]::In, 1, [IO.Pipes.PipeTransmissionMode]::Byte, [IO.Pipes.PipeOptions]'Asynchronous, CurrentUserOnly')
   $start = [Diagnostics.ProcessStartInfo]::new($a[$at + 1])
   foreach ($arg in @($a | Select-Object -Skip ($at + 2))) { $start.ArgumentList.Add($arg) }
   $start.UseShellExecute = $false
-  $start.RedirectStandardInput = $true
   $server = [Diagnostics.Process]::Start($start)
-  $pidFile = [IO.FileStream]::new("$base.pid", [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete', 4096, [IO.FileOptions]::DeleteOnClose)
+  $pidFile = [IO.FileStream]::new($pidPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete', 4096, [IO.FileOptions]::DeleteOnClose)
   $bytes = [Text.Encoding]::ASCII.GetBytes([string]$server.Id)
   $pidFile.Write($bytes, 0, $bytes.Length)
   $pidFile.Flush()
 } catch {
   exit 1
 }
-$toServer = $server.StandardInput.BaseStream
-$parent = $null
-$waiting = $pipe.WaitForConnectionAsync()
-while (-not $server.HasExited) {
-  if ($null -eq $parent) { try { $parent = (Get-Process -Id $PID).Parent } catch {} }
-  try { if ($parent -and $parent.HasExited) { break } } catch {}
-  try { [void]$waiting.Wait(2000) } catch {}
-  if (-not $waiting.IsCompleted) { continue }
-  if ($waiting.IsCompletedSuccessfully) {
-    try { $pipe.CopyTo($toServer); $toServer.Flush() } catch {}
-  } else {
-    Start-Sleep -Milliseconds 200
-  }
-  try { $pipe.Disconnect() } catch {}
-  try { $waiting = $pipe.WaitForConnectionAsync() } catch { Start-Sleep -Milliseconds 200 }
-}
-if (-not $server.HasExited) {
-  try { $toServer.Close() } catch {}
-  if (-not $server.WaitForExit(5000)) { try { $server.Kill($true) } catch {} }
-}
+$server.WaitForExit()
 $pidFile.Dispose()
-exit 0
-`
-
-/** Writes stdin to the pipe once it exists (up to 5 seconds). $a: the pipe's path. */
-const SEND = String.raw`
-$name = 'subcodex-' + [IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetFullPath($a[0]))
-$clock = [Diagnostics.Stopwatch]::StartNew()
-$pipe = $null
-while ($null -eq $pipe -and $clock.ElapsedMilliseconds -lt 5000) {
-  $client = [IO.Pipes.NamedPipeClientStream]::new('.', $name, [IO.Pipes.PipeDirection]::Out, [IO.Pipes.PipeOptions]::CurrentUserOnly)
-  try { $client.Connect(100); $pipe = $client } catch { $client.Dispose(); Start-Sleep -Milliseconds 50 }
-}
-if ($null -eq $pipe) { exit 1 }
-[Console]::OpenStandardInput().CopyTo($pipe)
-$pipe.Dispose()
-exit 0
+exit $server.ExitCode
 `
 
 // `/subcodex`. $a: the mod's folder; `PRUNE` also an age in days.
@@ -289,9 +245,9 @@ const piped = (script: string) => (args: readonly string[]) => ({
 const inline = (script: string) => (args: readonly string[]) => ({ argv: pwsh(script, args) })
 
 export const WINDOWS: Host = {
-  serve: piped(SERVE),
-  send: inline(SEND),
-  // A stopped server's pid file goes with its helper, and its pipe is no file.
+  // On the command line, after the shared functions: its stdin is the server's.
+  serve: inline(`${COMMON}${SERVE}`),
+  // A stopped server's pid file goes with its helper.
   leave: () => ({ argv: [] }),
   look: piped(LOOK),
   prune: piped(PRUNE),

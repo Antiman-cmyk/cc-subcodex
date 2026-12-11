@@ -1,9 +1,9 @@
-"""Codex asking leave to act outside its sandbox: its own reviewer answers."""
+"""Codex asking leave to act outside its sandbox, its sub-agents too: its own reviewer answers."""
 import os
 import re
 
 from ..harness import Case, case, claude, codex_task
-from ..mocks import answer, run, touch
+from ..mocks import answer, run, touch, use
 
 WHY = 'The task asks to create this file outside the workspace.'
 
@@ -37,3 +37,19 @@ def leave_reviewer_refused(c: Case):
     s, target = _leave(c, 'default', reviewer='deny')
     c.check("Codex's own reviewer refused" in s.said(), "the reviewer's refusal is a line")
     c.check(not os.path.exists(target), 'the file was not created')
+
+
+@case
+def leave_reviewer_sub(c: Case):
+    c.plain()
+    target = c.home_file('mark')
+    parent = [[use('spawn_agent', namespace='collaboration', message='Make the mark file outside the workspace.', task_name='marker', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('My sub-agent made the mark file.')]
+    sub = [[run(touch(target), escalate=WHY)], answer('Done.')]
+    s = claude(c, [codex_task('Have a sub-agent make the mark file outside the workspace.')],
+               {'Have a sub-agent': parent, 'Make the mark file': sub})
+    reviews = [r for r in s.mocks.asked('openai') if {k.lower(): v for k, v in r['headers'].items()}.get('x-openai-subagent') == 'guardian']
+    c.check(reviews, "the sub-agent's request for leave went to Codex's own reviewer")
+    c.check(os.path.exists(target), 'which allowed it: the file was created')
+    c.check(s.report() == 'My sub-agent made the mark file.', f"the result is Codex's own closing message (got {s.report()!r})")

@@ -10,7 +10,6 @@ import { WINDOWS } from './windows'
 /** The mod's host operations. */
 export type Op =
   | 'serve'
-  | 'send'
   | 'leave'
   | 'look'
   | 'prune'

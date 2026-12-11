@@ -75,7 +75,8 @@ def leftovers(sessions: set[int], since: float, root: str) -> list[str]:
     """The processes of the run still running once its sessions have ended: on Windows those the sessions started,
     and servers of Codex's whose helper is gone; elsewhere those that name a case's home."""
     if not WINDOWS:
-        # A process of the run names a case's home on its command line (the mod's servers name their pipe there).
+        # A process of the run names a case's home on its command line (the shells the mod's servers run under name
+        # their pid file there).
         listed = subprocess.run(['pgrep', '-fl', f'{os.path.realpath(root)}/[^ ]*\\.home/'], capture_output=True, text=True).stdout.split('\n')
         return [line for line in listed if line.strip()]
     everything = processes()

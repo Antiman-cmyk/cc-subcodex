@@ -51,7 +51,6 @@ export const newAgent = (
   cwd,
   caller: undefined,
   task: '',
-  isReview: false,
   run: undefined,
   closing: undefined,
   carryOn: undefined,
@@ -72,17 +71,12 @@ export const newAgent = (
   relay: undefined,
 })
 
-/** The review request for `@codex review` with nothing after it. */
-export const REVIEW_CHANGES = 'Review the uncommitted changes.'
-
-/** Reads a leading `@codex [review] [model=<id>] [effort=<level>]` line and the prompt after it. */
-export function readDirective(prompt: string): { asked: Settings; isReview: boolean; rest: string } {
+/** Reads a leading `@codex [model=<id>] [effort=<level>]` line and the prompt after it. */
+export function readDirective(prompt: string): { asked: Settings; rest: string } {
   const asked: Settings = { model: undefined, effort: undefined }
   const found = /^\s*@codex\b([^\n]*)\n?/.exec(prompt)
-  if (found === null) return { asked, isReview: false, rest: prompt }
-  let isReview = false
+  if (found === null) return { asked, rest: prompt }
   for (const part of (found[1] ?? '').trim().split(/\s+/)) {
-    if (part === 'review') isReview = true
     const at = part.indexOf('=')
     if (at < 1) continue
     const value = part.slice(at + 1)
@@ -90,8 +84,7 @@ export function readDirective(prompt: string): { asked: Settings; isReview: bool
     if (part.slice(0, at) === 'model') asked.model = value
     if (part.slice(0, at) === 'effort') asked.effort = value
   }
-  const rest = prompt.slice(found[0].length)
-  return { asked, isReview, rest: isReview && rest.trim() === '' ? REVIEW_CHANGES : rest }
+  return { asked, rest: prompt.slice(found[0].length) }
 }
 
 /** Model: the `@codex` line, else Codex's config. Effort: the line, the call, else the config. */

@@ -1,6 +1,9 @@
 """Codex calling a tool the Claude session has connected (the tests' fixture tools): run directly,
-refused by a deny rule, and a picture passed on."""
+refused by a deny rule, and pictures passed on, large ones too."""
+import base64
 import random
+import struct
+import zlib
 
 from ..harness import STAMP, Case, case, claude, codex_task, codex_threads
 from ..mocks import answer, outputs, use
@@ -8,6 +11,7 @@ from ..mocks import answer, outputs, use
 # The namespace Codex is given the fixture's tools in, and its picture tool.
 STAMP_NAMESPACE = 'claude_subcodex-fixture'
 PICTURE = 'mcp__subcodex-fixture__picture'
+POSTER = 'mcp__subcodex-fixture__poster'
 # The fixture's picture, as its tool returns it.
 RED = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4IyKCFTEMLQkAmD9BAZzFjLYAAAAASUVORK5CYII='
 
@@ -66,3 +70,35 @@ def bridge_picture(c: Case):
     rows = [call for call in s.calls('claude_tool') if call['input'].get('name') == PICTURE]
     c.check(rows and 'went to Codex' in rows[0]['text'], 'the tool ran, and its row says its picture went to Codex')
     c.check(s.report() == 'red', f'the picture itself reached Codex, as an image with the result ({s.report()[:80]!r})')
+
+
+def _png(side: int) -> bytes:
+    """A PNG of random pixels, `side` by `side`, stored without compression."""
+    rows = b''.join(b'\0' + random.randbytes(side * 3) for _ in range(side))
+    chunk = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows, 0)) + chunk(b'IEND', b''))
+
+
+@case
+def bridge_poster(c: Case):
+    c.plain()
+    # Four pictures in one result, each over 4 MiB as base64 (more than the engine takes in one write to the
+    # server's stdin), together over the 16 MiB it holds waiting to be written.
+    paths = [f'poster-{n}.png' for n in range(4)]
+    data = []
+    for path in paths:
+        poster = _png(1100)
+        open(f'{c.folder}/{path}', 'wb').write(poster)
+        data.append(base64.b64encode(poster).decode())
+
+    def reply(body: dict) -> dict:
+        seen = ''.join(outputs(body))
+        return answer('whole' if all(one in seen for one in data) else 'not all came whole')
+
+    codex = [[use('poster', namespace=STAMP_NAMESPACE, paths=paths)], reply]
+    s = claude(c, [codex_task("Call the Claude session's poster tool and say whether its pictures came whole.")], codex)
+    rows = [call for call in s.calls('claude_tool') if call['input'].get('name') == POSTER]
+    c.check(rows and '4 images went to Codex' in rows[0]['text'], 'the tool ran, and its row says its pictures went to Codex')
+    size = sum(map(len, data))
+    c.check(s.report() == 'whole', f'the large pictures reached Codex whole ({size:,} characters; {s.report()[:80]!r})')
