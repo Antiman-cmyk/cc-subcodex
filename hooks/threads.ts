@@ -13,9 +13,10 @@ import type { Conn, Ev, Rpc, Run } from './types'
 
 /**
  * A sub-agent's activity (`subAgentActivity`) reported on `thread`: its start
- * or its end, as a line of the agent's transcript; none for a message between
- * Codex and a sub-agent. Each activity is reported as it begins and as it
- * completes: a start is taken as it begins, the rest as they complete.
+ * or its end, as a line of the agent's transcript; none for a message to a
+ * sub-agent or a task given to it (`interacted`), which keeps the sub-agent as
+ * running. Each activity is reported as it begins and as it completes: a start
+ * is taken as it begins, the rest as they complete.
  */
 export function activityLine($: EngineInterface, conn: Conn, message: Rpc, item: Item, thread: unknown): Ev | undefined {
   const isStart = item.kind === 'started'
@@ -28,6 +29,7 @@ export function activityLine($: EngineInterface, conn: Conn, message: Rpc, item:
     const how = [item.model, item.reasoningEffort].filter(Boolean).join(', ')
     return aside(`${actorOf(conn, thread)} started sub-agent ${name}${how === '' ? '' : ` (${how})`}`, item.id)
   }
+  if (item.kind === 'interacted' && sub !== undefined) sub.isRunning = true
   if (item.kind !== 'completed' && item.kind !== 'interrupted') return undefined
   if (sub !== undefined) sub.isRunning = false
   return aside(`Sub-agent ${name} ${item.kind === 'completed' ? 'finished' : 'was interrupted'}`, item.id)

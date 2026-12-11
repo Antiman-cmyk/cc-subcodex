@@ -62,6 +62,14 @@ describe('the lines about a sub-agent', () => {
     onSubThread(conn, 't-sub', at('turn/started'))
     expect(stillRunning(conn).map(text)).toEqual(["[Sub-agent counter had not finished when Codex's turn ended]"])
   })
+
+  test('one that finished runs again once it is given a message or more to do, before its own thread starts on it', () => {
+    const conn = connOf()
+    activityLine($, conn, at('item/started'), started, 't-root')
+    activityLine($, conn, at('item/completed'), { ...started, kind: 'completed' }, 't-root')
+    activityLine($, conn, at('item/completed'), { ...started, kind: 'interacted' }, 't-root')
+    expect(stillRunning(conn).map(text)).toEqual(["[Sub-agent counter had not finished when Codex's turn ended]"])
+  })
 })
 
 describe("whose a thread is", () => {
