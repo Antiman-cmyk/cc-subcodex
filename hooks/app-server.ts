@@ -224,6 +224,8 @@ async function openOnce(
   // The connection is returned even when start-up fails, so that it is closed.
   try {
     conn.child = (await $.process.open({ argv: serve.argv, env: { CODEX_HOME: `${home}/${CODEX_HOME}` } })).token
+    // The helper's own script, where it takes it on stdin, comes before the server's messages.
+    if (serve.stdin !== undefined) await $.process.send({ token: conn.child, text: serve.stdin })
     const greeted = await request($, conn, 'initialize', {
       clientInfo: { name: PLUGIN, title: PLUGIN, version: await versionOf($) },
       capabilities: { experimentalApi: true },

@@ -88,12 +88,14 @@ describe('the host commands', () => {
     const look = hostCommand(windowsOf(), 'look', ['C:\\Users\\p\\.claude\\subcodex'])
     expect(look.stdin).toContain("$a = @('C:\\Users\\p\\.claude\\subcodex')")
     expect(look.argv.join(' ').length).toBeLessThan(1_000)
-    // The server's helper takes no stdin, which is the server's: its script and arguments are on the command line,
-    // well within the 32,767 characters Windows takes.
+    // The server's helper takes its script and arguments on stdin up to a NUL, and the rest of its stdin is the
+    // server's: the command line stays within the 8,191 characters cmd takes, as for the Microsoft Store's PowerShell.
     const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])
-    expect(serve.stdin).toBeUndefined()
-    expect(decoded(serve.argv.at(-1) ?? '')).toContain("$a = @('C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
-    expect(serve.argv.join(' ').length).toBeLessThan(24_000)
+    expect(serve.stdin).toContain("$a = @('C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe')")
+    expect(serve.stdin?.endsWith('exit $server.ExitCode\n\0')).toBe(true)
+    expect(serve.stdin?.indexOf('\0')).toBe((serve.stdin?.length ?? 0) - 1)
+    expect(decoded(serve.argv.at(-1) ?? '')).toContain('-gt 0')
+    expect(serve.argv.join(' ').length).toBeLessThan(1_000)
   })
 
   test('a PowerShell command carries its script encoded and its arguments as literals', () => {
