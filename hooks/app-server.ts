@@ -254,7 +254,7 @@ async function openOnce(
   return conn
 }
 
-/** Stops the server (interrupting a turn in flight) and removes its pid file. */
+/** Removes the server's pid file, then stops the server (interrupting a turn in flight). */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
@@ -268,6 +268,7 @@ export async function closeConn(
     }).catch(() => undefined)
   }
   conn.hasEnded = true
-  if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
+  // Ending the server's tree can last until the session's exit.
   await hostRun($, 'leave', [conn.pidFile]).catch(() => undefined)
+  if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
 }
