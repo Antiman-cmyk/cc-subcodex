@@ -69,6 +69,35 @@ def context_default(c: Case):
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
 
 
+
+@case
+def context_elsewhere(c: Case):
+    c.git()
+    # The session's project: a committed CLAUDE.md, changed since; a skill not committed.
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is HEAD-OWL-1.\n')
+    subprocess.run(['git', 'add', 'CLAUDE.md'], cwd=c.folder, check=True, capture_output=True)
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'notes'], cwd=c.folder, check=True, capture_output=True)
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is TREE-OWL-2.\n')
+    os.makedirs(f'{c.folder}/.claude/skills/tree-only', exist_ok=True)
+    open(f'{c.folder}/.claude/skills/tree-only/SKILL.md', 'w').write('---\nname: tree-only\ndescription: A test skill.\n---\nWrite OWL.\n')
+    # Another directory, with instructions and a skill of its own.
+    elsewhere = os.path.join(c.home, 'elsewhere dir')
+    os.makedirs(f'{elsewhere}/.claude/skills/else-only', exist_ok=True)
+    open(f'{elsewhere}/CLAUDE.md', 'w').write('The project codeword is ELSE-OWL-3.\n')
+    open(f'{elsewhere}/.claude/skills/else-only/SKILL.md', 'w').write('---\nname: else-only\ndescription: A test skill.\n---\nWrite OWL.\n')
+    s = claude(c, [codex_task('Say what you were given.', isolation='worktree'),
+                   codex_task('Say what you were given.', head=f'@codex model={CODEX} cwd="{elsewhere}"')],
+               [answer('Noted.'), answer('Noted.')])
+    asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
+             if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
+    c.check(len(asked) == 2, f'each agent asked Codex once ({len(asked)})')
+    c.check(asked and re.search(r'worktrees', asked[0]), 'the first worked in its worktree')
+    c.check(len(asked) > 1 and json.dumps(elsewhere)[1:-1] in asked[1], "the second in the @codex line's cwd")
+    for at, text in enumerate(asked):
+        c.check('TREE-OWL-2' in text and 'HEAD-OWL-1' not in text and 'ELSE-OWL-3' not in text,
+                f"agent {at + 1}: the instruction files are the session's, as loaded in its project")
+        c.check('tree-only' in text and 'else-only' not in text, f"agent {at + 1}: the project skills are the session's project's")
+
 def _trusted_hooks(c: Case) -> str:
     """The person's Codex config once they have trusted the hooks of their Codex home, as Codex writes it: a Codex
     server on that home lists the hooks and records each one's trust (`hooks.state`). On Windows, where Codex takes

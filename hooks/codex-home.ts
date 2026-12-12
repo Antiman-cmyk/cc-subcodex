@@ -259,10 +259,19 @@ export function sandboxChoice($: EngineInterface, config: string): string[] {
   return ['-c', 'features.prefer_mxc=true', '-c', 'suppress_unstable_features_warning=true']
 }
 
+/**
+ * The main session's project directory, where its project skills, settings
+ * and instruction files are: a Codex agent's own directory (its worktree, the
+ * `@codex` line's `cwd`) changes where Codex works, not these.
+ */
+async function projectOf($: EngineInterface): Promise<string> {
+  return $.session.root().catch(() => $.session.cwd())
+}
+
 /** Which plugins the settings turn on or off (`enabledPlugins`): the person's, then the project's, then the local ones. */
-async function pluginSwitches($: EngineInterface, home: string, cwd: string): Promise<Record<string, boolean>> {
+async function pluginSwitches($: EngineInterface, home: string, project: string): Promise<Record<string, boolean>> {
   const switches: Record<string, boolean> = {}
-  for (const path of [`${home}/.claude/settings.json`, `${cwd}/.claude/settings.json`, `${cwd}/.claude/settings.local.json`]) {
+  for (const path of [`${home}/.claude/settings.json`, `${project}/.claude/settings.json`, `${project}/.claude/settings.local.json`]) {
     try {
       const settings = JSON.parse(await $.fs.read(path)) as { enabledPlugins?: Record<string, unknown> }
       for (const [name, isOn] of Object.entries(settings.enabledPlugins ?? {})) switches[name] = isOn !== false
@@ -279,14 +288,10 @@ async function pluginSwitches($: EngineInterface, home: string, cwd: string): Pr
  * person, or for this project), and each plugin folder
  * `CLAUDE_CODE_PLUGIN_DIRS` names.
  */
-export async function skillRoots(
-  $: EngineInterface,
-  home: string,
-  cwd: string,
-): Promise<string[]> {
-  const roots = [`${home}/.claude/skills`, `${cwd}/.claude/skills`]
-  const switches = await pluginSwitches($, home, cwd)
-  const project = await $.session.root().catch(() => cwd)
+export async function skillRoots($: EngineInterface, home: string): Promise<string[]> {
+  const project = await projectOf($)
+  const roots = [`${home}/.claude/skills`, `${project}/.claude/skills`]
+  const switches = await pluginSwitches($, home, project)
   try {
     const installed = JSON.parse(
       await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`),
@@ -323,21 +328,19 @@ export async function keepInstructions(
 
 /**
  * The Claude Code instructions a subagent would have in its context: the
- * files the engine loaded for this session, else the CLAUDE.md files here.
+ * files the engine loaded for this session, else the CLAUDE.md files of its
+ * project.
  */
-export async function claudeInstructions(
-  $: EngineInterface,
-  home: string,
-  cwd: string,
-): Promise<string[]> {
+export async function claudeInstructions($: EngineInterface, home: string): Promise<string[]> {
   const framed = (path: string, text: string): string =>
     `Instructions the Claude Code session has in ${path} (written for Claude Code; follow what applies to your task):\n${text}`
   const loaded = await read($, instructions).catch(() => null)
   if (loaded !== null) {
     return loaded.filter(file => file.content.trim() !== '').map(file => framed(file.path, file.content.trim()))
   }
+  const project = await projectOf($)
   const parts: string[] = []
-  for (const path of [`${home}/.claude/CLAUDE.md`, `${cwd}/CLAUDE.md`, `${cwd}/.claude/CLAUDE.md`]) {
+  for (const path of [`${home}/.claude/CLAUDE.md`, `${project}/CLAUDE.md`, `${project}/.claude/CLAUDE.md`]) {
     try {
       const text = (await $.fs.read(path)).trim()
       if (text !== '') parts.push(framed(path, text))

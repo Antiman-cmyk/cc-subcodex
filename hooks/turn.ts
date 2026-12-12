@@ -257,7 +257,7 @@ function codexRun(
           cwd,
           ...policy,
           dynamicTools: toolsFor(agent.outputSchema, await $.tool.list()),
-          developerInstructions: [CODEX_BRIEF, ...(await claudeInstructions($, home, cwd)), ...(agent.outputSchema === undefined ? [] : [`This workflow requires a structured result. Complete the task, then call ${RESULT} with the result, instead of ending with a prose report. The native workflow validates it; correct any errors returned by that tool.`])].join('\n\n'),
+          developerInstructions: [CODEX_BRIEF, ...(await claudeInstructions($, home)), ...(agent.outputSchema === undefined ? [] : [`This workflow requires a structured result. Complete the task, then call ${RESULT} with the result, instead of ending with a prose report. The native workflow validates it; correct any errors returned by that tool.`])].join('\n\n'),
           ...(model === undefined ? {} : { model }),
         })
         id = opened.result?.thread?.id as string | undefined
@@ -388,7 +388,7 @@ export async function startTurn(
     agent.conn = undefined
   }
   try {
-    agent.conn ??= await openConn($, bin, home, cwd)
+    agent.conn ??= await openConn($, bin, home)
   } catch (error) {
     return failedRun(
       `Codex could not be started: ${error instanceof Error ? error.message : String(error)}`,

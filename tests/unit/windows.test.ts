@@ -165,6 +165,6 @@ describe('what the mod reads on Windows', () => {
 
   test('the plugin folders named in CLAUDE_CODE_PLUGIN_DIRS are separated by semicolons', async () => {
     const there = new Set(['C:\\dev\\x/skills', 'D:\\dev\\y/skills'])
-    expect(await skillRoots(windowsOf(there), 'C:\\Users\\p', 'C:\\w')).toEqual(['C:\\dev\\x/skills', 'D:\\dev\\y/skills'])
+    expect(await skillRoots(windowsOf(there), 'C:\\Users\\p')).toEqual(['C:\\dev\\x/skills', 'D:\\dev\\y/skills'])
   })
 })

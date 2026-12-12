@@ -37,12 +37,21 @@ describe("Claude's skill folders", () => {
 
   test("the person's, the installed plugins' the settings leave on, and the plugin folders named, where they exist", async () => {
     // a is turned off by the local settings, b by the person's; d is named nowhere, so it stays on.
-    expect(await skillRoots($, '/h', '/w')).toContain('/p/d/skills')
-    expect(await skillRoots($, '/h', '/w')).not.toContain('/p/a/skills')
-    expect(await skillRoots($, '/h', '/w')).not.toContain('/p/b/skills')
+    expect(await skillRoots($, '/h')).toContain('/p/d/skills')
+    expect(await skillRoots($, '/h')).not.toContain('/p/a/skills')
+    expect(await skillRoots($, '/h')).not.toContain('/p/b/skills')
   })
 
   test("plugins installed for this project come too; those of another project's do not", async () => {
-    expect(await skillRoots($, '/h', '/w')).toEqual(['/h/.claude/skills', '/p/c/skills', '/p/d/skills', '/p/e/skills', '/dev/x/skills'])
+    expect(await skillRoots($, '/h')).toEqual(['/h/.claude/skills', '/p/c/skills', '/p/d/skills', '/p/e/skills', '/dev/x/skills'])
+  })
+
+  test("the project's skill folder is the session's project's, wherever the agent works", async () => {
+    there.add('/w/.claude/skills')
+    try {
+      expect(await skillRoots($, '/h')).toContain('/w/.claude/skills')
+    } finally {
+      there.delete('/w/.claude/skills')
+    }
   })
 })
