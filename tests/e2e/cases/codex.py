@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, note, patch, run, search, touch, use
+from ..mocks import LINES, answer, metadata, note, patch, run, search, touch, use
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -169,3 +169,18 @@ def search_default(c: Case):
     lines = [line for line in s.said().split('[Codex ') if line.startswith('searched the web')]
     c.check(lines and 'latest stable Python release' in lines[0], 'a web search is a line that names what was searched for')
     c.check(re.search(r'3\.\d+', s.report()), 'and Codex answered')
+
+
+@case
+def held_default(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Explain what the overflow in parse.c makes possible.')],
+               # The service holds the response back for a safety check, then lets it go.
+               [[metadata(type='safety_buffering', use_cases=['cyber'], reasons=['policy-check'], retry_model='mock-faster'),
+                 metadata(type='safety_buffering_released'), answer('It lets a long name overwrite the return address.')]])
+    said = s.said()
+    lines = [line for line in said.split("[Codex's service ") if line.startswith('is holding back')]
+    c.check(lines and all(word in lines[0] for word in (CODEX, 'cyber', 'policy-check', 'mock-faster')),
+            f'a safety check holding the response back is a line, with its model, use cases, reasons and faster model ({lines[:1]})')
+    c.check(f"[Codex's service released the response of {CODEX}]" in said, 'its release is a line')
+    c.check(s.report() == 'It lets a long name overwrite the return address.', f'and Codex answered ({s.report()!r})')
