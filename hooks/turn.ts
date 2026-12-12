@@ -94,6 +94,8 @@ function codexRun(
   const seen = newSeen()
   /** True once this turn has started; earlier token counts are a resumed thread's. */
   let isUnderWay = false
+  /** The tokens Codex's context held at its latest request to its model: the size a compaction starts from. */
+  let asked = conn.contextTokens
 
   const fail = async (text: string): Promise<void> => {
     await run.push({ t: 'text', text })
@@ -122,9 +124,11 @@ function codexRun(
         if (ev.tokens > 0) {
           conn.contextTokens = ev.tokens
           agent.spent.push(ev.used)
+          // A count with no input is Codex's compacted context, sent before the compaction's item.
+          if (ev.used.input > 0) asked = ev.tokens
         }
       }
-      await run.push(ev.t === 'compacted' ? { ...ev, tokens: conn.contextTokens } : ev)
+      await run.push(ev.t === 'compacted' ? { ...ev, tokens: asked } : ev)
       if (ev.t !== 'limits') continue
       // A limit nearly used up gets a line, once per server.
       for (const limit of ev.limits) {
