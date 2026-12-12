@@ -369,6 +369,11 @@ export const register: Register = on => {
     return { result: 'Codex protocol checkpoint.' }
   })
 
+  // A checkpoint's row and its result are drawn as nothing, unless it failed or was cut.
+  on('ui.render', { component: ['ToolUse', 'ToolResult'], props: { tool: CHECKPOINT } }, ($, e, next) =>
+    e.props.isErrored || ('isInterrupted' in e.props && e.props.isInterrupted) ? next(e) : $.ui.resolve(e).Box({}),
+  )
+
   // Native communication is relayed by the next step; connected tools run now.
   on('tool.call', { tool: CLAUDE_TOOL }, async ($, e) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)

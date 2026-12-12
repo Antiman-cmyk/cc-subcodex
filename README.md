@@ -161,7 +161,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 | `hooks/windows.ts` | The host operations on Windows: PowerShell 7 scripts |
 | `types/index.d.ts` | The values the mod keeps in the session's state |
 
-The mod registers two tools, both written only by the mod as rows of an agent's transcript and offered to Codex agents alone: `mcp__subcodex__checkpoint` (separates local protocol steps) and `mcp__subcodex__claude_tool` (Codex using a session tool, sending a message or submitting a workflow result).
+The mod registers two tools, both written only by the mod as rows of an agent's transcript and offered to Codex agents alone: `mcp__subcodex__checkpoint` (separates local protocol steps; its rows are not drawn, unless one failed or was cut) and `mcp__subcodex__claude_tool` (Codex using a session tool, sending a message or submitting a workflow result).
 
 Validate, which also type-checks the code and tests against the Mod API types of the `claude` on `PATH` (`--strict` fails on any warning):
 
