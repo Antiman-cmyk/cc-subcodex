@@ -15,6 +15,15 @@ describe('the @codex line', () => {
   test('a prompt without it is the task as it is', () => {
     const read = readDirective('Fix the bug.\n@codex model=gpt-x')
     expect(read.asked).toEqual({ model: undefined, effort: undefined })
+    expect(read.cwd).toBeUndefined()
     expect(read.rest).toBe('Fix the bug.\n@codex model=gpt-x')
+  })
+
+  test('names the directory Codex works in, a path with spaces in quotes', () => {
+    expect(readDirective('@codex cwd=G:\\Projects\\Repo-wt\\x\nGo.').cwd).toBe('G:\\Projects\\Repo-wt\\x')
+    const read = readDirective('@codex model=gpt-x cwd="/Users/a b/repo" effort=low\nGo.')
+    expect(read.cwd).toBe('/Users/a b/repo')
+    expect(read.asked).toEqual({ model: 'gpt-x', effort: 'low' })
+    expect(read.rest).toBe('Go.')
   })
 })

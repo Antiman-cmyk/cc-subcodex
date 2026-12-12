@@ -210,6 +210,7 @@ async function openOnce(
     nextId: 1,
     threadId: undefined,
     turnId: undefined,
+    roots: undefined,
     contextTokens: undefined,
     warned: new Set(),
     steers: new Map(),

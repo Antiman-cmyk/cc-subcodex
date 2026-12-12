@@ -39,6 +39,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Effort**: the Agent tool's `effort` parameter (low / medium / high / xhigh / max).
 - **Model**: make the first line of the prompt `@codex model=<Codex model id>`. The line is not passed to Codex. It also accepts `effort=<level>`, including `ultra`.
 - **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The task title shows the model and effort in use.
+- **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces, makes that directory Codex's working directory in place of the session's. A path that is not a directory refuses the call.
 - **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
 - **Steering**: a message sent while the agent runs goes into Codex's current turn. One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
 - **Stopping**: stopping the agent interrupts Codex's current turn. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
@@ -70,7 +71,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 
 ## Permissions
 
-- **Sandbox**: as configured for Codex (`sandbox_mode`, network access). On Windows, where the Codex config sets neither `features.prefer_mxc` nor `windows.sandbox`, at its top or in its active profile, Codex prefers its MXC sandbox (`features.prefer_mxc=true`, with `suppress_unstable_features_warning=true`); on a device without MXC, Codex chooses its sandbox as it does by itself.
+- **Sandbox**: as configured for Codex (`sandbox_mode`, network access). The directories added to the Claude session (`additionalDirectories`, `--add-dir`, `/add-dir`) are workspace roots of Codex's thread too, where a workspace-write sandbox lets it write; one added while the agent works is taken in at its next Codex turn. On Windows, where the Codex config sets neither `features.prefer_mxc` nor `windows.sandbox`, at its top or in its active profile, Codex prefers its MXC sandbox (`features.prefer_mxc=true`, with `suppress_unstable_features_warning=true`); on a device without MXC, Codex chooses its sandbox as it does by itself.
 - **When Codex asks**: per `approval_policy` in the Codex config, at its top or in its active profile; if unset, when it needs more than the sandbox allows.
 - **Who approves**: Codex's own automatic reviewer (`auto_review`, "Approve for me" in the Codex app). When it refuses, Codex takes a safer route or ends its turn asking for approval; once the caller explicitly approves, Codex goes on. Each decision is a line in the transcript.
 - Claude's permission mode and its Bash allow and deny rules do not apply to Codex's commands; Codex's reviewer, `~/.codex/rules` and your Codex hooks do.
@@ -81,7 +82,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 - **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, with no permission prompt; a tool a deny rule takes from the session is not offered. No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
 - **Messages**: `message_parent`, to message the caller while Codex works.
 - **Project instructions**: the instruction files Claude Code loaded for the session (`CLAUDE.md`, `CLAUDE.local.md`, rules and their imports, the auto memory index `MEMORY.md`), as additional instructions.
-- **Working directory**: the agent's own; its worktree when isolated in one.
+- **Working directory**: the one the `@codex` line names (`cwd=`), else the agent's own: its worktree when isolated in one.
 
 ## Data, login and usage
 
@@ -200,7 +201,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix and the tokens it reports, action lines, context given to Codex, the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check |
-| `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer |
+| `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer; none for the session's added directories and the `@codex` line's `cwd` |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
 | `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, large pictures, a deny rule |

@@ -114,6 +114,8 @@ export type Conn = {
   /** The thread this server has loaded, and its turn in flight. */
   threadId: string | undefined
   turnId: string | undefined
+  /** The thread's workspace roots: Codex's own as it opened the thread (`base`), and those it has now (`now`). */
+  roots: { base: string[]; now: string[] } | undefined
   /** How many tokens Codex's own context held at its last request, as it reports. */
   contextTokens: number | undefined
   /** The usage limits this server has already said are nearly used up. */

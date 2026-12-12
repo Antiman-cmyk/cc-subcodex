@@ -71,20 +71,23 @@ export const newAgent = (
   relay: undefined,
 })
 
-/** Reads a leading `@codex [model=<id>] [effort=<level>]` line and the prompt after it. */
-export function readDirective(prompt: string): { asked: Settings; rest: string } {
+/**
+ * Reads a leading `@codex [model=<id>] [effort=<level>] [cwd=<path>]` line and
+ * the prompt after it. A value with spaces is in double quotes.
+ */
+export function readDirective(prompt: string): { asked: Settings; cwd: string | undefined; rest: string } {
   const asked: Settings = { model: undefined, effort: undefined }
+  let cwd: string | undefined
   const found = /^\s*@codex\b([^\n]*)\n?/.exec(prompt)
-  if (found === null) return { asked, rest: prompt }
-  for (const part of (found[1] ?? '').trim().split(/\s+/)) {
-    const at = part.indexOf('=')
-    if (at < 1) continue
-    const value = part.slice(at + 1)
+  if (found === null) return { asked, cwd, rest: prompt }
+  for (const [, key, quoted, bare] of (found[1] ?? '').matchAll(/(?:^|\s)([^\s=]+)=(?:"([^"]*)"|(\S*))/g)) {
+    const value = quoted ?? bare ?? ''
     if (value === '') continue
-    if (part.slice(0, at) === 'model') asked.model = value
-    if (part.slice(0, at) === 'effort') asked.effort = value
+    if (key === 'model') asked.model = value
+    if (key === 'effort') asked.effort = value
+    if (key === 'cwd') cwd = value
   }
-  return { asked, rest: prompt.slice(found[0].length) }
+  return { asked, cwd, rest: prompt.slice(found[0].length) }
 }
 
 /** Model: the `@codex` line, else Codex's config. Effort: the line, the call, else the config. */

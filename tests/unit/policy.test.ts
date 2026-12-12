@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { afresh, policyFor, promptFor } from '../../hooks/turn'
+import { afresh, policyFor, promptFor, rootsFor } from '../../hooks/turn'
 
 // How a thread is opened, and the prompt for a thread that lacks earlier messages.
 
@@ -16,6 +16,28 @@ describe('how a thread is opened', () => {
 
   test("the call's effort is the thread's own setting, so that sub-agents take it too", () => {
     expect(policyFor(true, 'low')).toEqual({ approvalsReviewer: 'auto_review', config: { model_reasoning_effort: 'low' } })
+  })
+})
+
+describe("a turn's workspace roots", () => {
+  const base = ['C:\\repo', 'G:\\Cache']
+
+  test("the directories added to the Claude session follow Codex's own roots", () => {
+    expect(rootsFor(base, base, ['D:\\extra'], true)).toEqual(['C:\\repo', 'G:\\Cache', 'D:\\extra'])
+  })
+
+  test('none are given where the thread has them already, or the session added none', () => {
+    expect(rootsFor(base, base, [], true)).toBeUndefined()
+    expect(rootsFor(base, [...base, 'D:\\extra'], ['D:\\extra'], true)).toBeUndefined()
+  })
+
+  test("a directory Codex has is not given twice: on Windows whatever its case and slashes", () => {
+    expect(rootsFor(base, base, ['c:/Repo/', 'D:\\extra', 'd:\\EXTRA'], true)).toEqual(['C:\\repo', 'G:\\Cache', 'D:\\extra'])
+    expect(rootsFor(['/repo'], ['/repo'], ['/Repo'], false)).toEqual(['/repo', '/Repo'])
+  })
+
+  test("a directory the session no longer has is taken out, back to Codex's own", () => {
+    expect(rootsFor(base, [...base, 'D:\\extra'], [], true)).toEqual(base)
   })
 })
 

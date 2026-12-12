@@ -1,9 +1,11 @@
-"""Codex asking leave to act outside its sandbox, its sub-agents too: its own reviewer answers."""
+"""Codex asking leave to act outside its sandbox, its sub-agents too: its own reviewer answers.
+Where it needs none: the directories added to the Claude session, and the `@codex` line's working directory."""
+import json
 import os
 import re
 
-from ..harness import Case, case, claude, codex_task
-from ..mocks import answer, run, touch, use
+from ..harness import CODEX, Case, case, claude, codex_task
+from ..mocks import answer, run, say, touch, use
 
 WHY = 'The task asks to create this file outside the workspace.'
 
@@ -53,3 +55,38 @@ def leave_reviewer_sub(c: Case):
     c.check(reviews, "the sub-agent's request for leave went to Codex's own reviewer")
     c.check(os.path.exists(target), 'which allowed it: the file was created')
     c.check(s.report() == 'My sub-agent made the mark file.', f"the result is Codex's own closing message (got {s.report()!r})")
+
+
+@case
+def leave_none_added_dir(c: Case):
+    c.plain()
+    added = os.path.join(c.home, 'added')
+    os.makedirs(added, exist_ok=True)
+    target = os.path.join(added, 'mark')
+    s = claude(c, [codex_task('Create the mark file in the added directory.')], [[run(touch(target))], answer('Done.')],
+               extra=('--add-dir', added))
+    c.check(s.traced('workspace roots') and json.dumps(added)[1:-1] in s.log, "the directory added to the session is a workspace root of Codex's thread")
+    c.check(os.path.exists(target), "Codex's sandbox let it write there, without asking for leave")
+    c.check('reviewer' not in s.said(), 'no reviewer line')
+
+
+@case
+def leave_none_cwd(c: Case):
+    c.plain()
+    elsewhere = os.path.join(c.home, 'elsewhere dir')
+    os.makedirs(elsewhere, exist_ok=True)
+    s = claude(c, [codex_task('Create the mark file where you work.', head=f'@codex model={CODEX} cwd="{elsewhere}"')],
+               [[run(touch('mark'))], answer('Done.')])
+    c.check(os.path.exists(os.path.join(elsewhere, 'mark')), "Codex worked in the line's directory, and its sandbox let it write there")
+    c.check(not os.path.exists(os.path.join(c.folder, 'mark')), "not in the session's")
+    c.check('reviewer' not in s.said(), 'no reviewer line')
+
+
+@case
+def leave_cwd_refused(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Go.', head=f'@codex model={CODEX} cwd=relative/dir'), say('Noted.')], [answer('Done.')])
+    agent = [call for call in s.main if call['name'] == 'Agent']
+    c.check(agent and agent[0]['error'] and "cwd is not the absolute path of a directory: relative/dir" in agent[0]['text'],
+            f"a cwd that is not an absolute directory refuses the call ({agent[0]['text'][:200] if agent else 'no call'!r})")
+    c.check(not s.agents, 'no Codex agent started')

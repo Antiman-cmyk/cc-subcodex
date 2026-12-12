@@ -46,7 +46,7 @@ import { callId, lastStep, mirror, takeSpent, toolStep } from './steps'
 import { promptFor, startTurn, steer } from './turn'
 import type { Agent, Ev, Relay, Run } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
-import { commandTool, learnSystem } from './host'
+import { commandTool, isAbsolute, learnSystem } from './host'
 
 // Codex supplies every step. Native communication runs through a local
 // protocol response so the engine retains delivery, permissions and task state.
@@ -143,7 +143,8 @@ export const register: Register = on => {
         "Effort: set the Agent tool's `effort` parameter. " +
         "Model: the Agent tool's `model` parameter names Claude models and does not apply here; to choose a Codex model, make the first line of the prompt `@codex model=<id>`" +
         (models.length > 0 ? `, where <id> is one of ${models.join(', ')}. ` : '. ') +
-        'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks. ' +
+        'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks, ' +
+        "and `cwd=<absolute path>`: the directory Codex works in, such as a git worktree, in place of this session's; Codex's sandbox lets it write there and not in this session's directory. Quote a path that has spaces. " +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
       // Command, Edit and Write rows mirror Codex's commands and edits; any other call of them is refused.
@@ -185,6 +186,10 @@ export const register: Register = on => {
     }
     const asked = planned.get(e.tool_use_id)
     planned.delete(e.tool_use_id)
+    const { rest: task, cwd } = readDirective(e.prompt)
+    if (cwd !== undefined && !(isAbsolute(cwd) && (await $.fs.stat(cwd).then(found => found.kind === 'dir', () => false)))) {
+      return { deny: `The @codex line's cwd is not the absolute path of a directory: ${cwd}` }
+    }
     const settings = asked ?? (await settingsFor($, e.prompt, undefined))
     const mode = e.permissionMode
     // The task's title shows the Codex model and effort.
@@ -193,8 +198,7 @@ export const register: Register = on => {
       .join(' · ')
     const description =
       tag === '' || e.workflow !== undefined ? e.description : `${e.description} · ${tag}`
-    trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}`)
-    const { rest: task } = readDirective(e.prompt)
+    trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
     const begun = await next({
       ...e,
       ...(description === e.description ? {} : { description }),
@@ -203,7 +207,7 @@ export const register: Register = on => {
     })
     if (begun.agentId !== undefined) {
       noteType(begun.agentId, TYPE)
-      const agent = newAgent(settings, mode, e.cwd)
+      const agent = newAgent(settings, mode, cwd ?? e.cwd)
       agent.caller = e.parentAgentId
       agent.task = task
       agent.isWorkflow = e.workflow !== undefined

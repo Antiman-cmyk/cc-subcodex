@@ -5,7 +5,7 @@ import { closeConn, isAbort, openConn, request, send } from './app-server'
 import { CODEX_BRIEF, RESULT, toolsFor } from './bridge'
 import { claudeInstructions, findCodex } from './codex-home'
 import { OWN_CODEX_HOME } from './config'
-import { HOST_MISSING, codexSearch } from './host'
+import { HOST_MISSING, codexSearch, isWindows } from './host'
 import { fromServer, fromThread, newSeen, usageOf, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { trace } from './log'
@@ -42,6 +42,29 @@ export function policyFor(hasApprovalPolicy: boolean, effort: string | undefined
     approvalsReviewer: 'auto_review',
     ...(effort === undefined ? {} : { config: { model_reasoning_effort: effort } }),
   }
+}
+
+/**
+ * The workspace roots a turn gives Codex: its own (`base`), then the
+ * directories added to the Claude session (`added`) it lacks; undefined where
+ * the thread has those now (`now`). Windows paths compare without case.
+ */
+export function rootsFor(base: string[], now: string[], added: string[], isWin: boolean): string[] | undefined {
+  const key = (path: string) => (isWin ? path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() : path.replace(/\/+$/, ''))
+  const roots = [...base]
+  const seen = new Set(base.map(key))
+  for (const dir of added) {
+    if (seen.has(key(dir))) continue
+    seen.add(key(dir))
+    roots.push(dir)
+  }
+  return roots.map(key).join('\n') === now.map(key).join('\n') ? undefined : roots
+}
+
+/** The directories added to the Claude session: `additionalDirectories`, `--add-dir`, `/add-dir`. */
+async function addedDirs($: EngineInterface): Promise<string[]> {
+  const rules = await $.state.get({ plugin: 'engine', key: 'rules' }).then(read => read.value, () => undefined)
+  return rules?.directories.map(dir => dir.path) ?? []
 }
 
 /** Item kinds that get no line of their own (shown otherwise, or not at all). */
@@ -244,6 +267,8 @@ function codexRun(
       }
       conn.threadId = id
       conn.route = route
+      const base = opened?.result?.runtimeWorkspaceRoots
+      conn.roots = Array.isArray(base) ? { base, now: base } : undefined
       agent.threadId = id
       await remember($, agentId, agent)
       trace(
@@ -251,16 +276,20 @@ function codexRun(
         `thread ${id}: model ${opened?.result?.model}, approvals ${opened?.result?.approvalPolicy}/${opened?.result?.approvalsReviewer}, sandbox ${JSON.stringify(opened?.result?.sandbox?.type ?? opened?.result?.sandbox)}`,
       )
     }
+    const roots = conn.roots === undefined ? undefined : rootsFor(conn.roots.base, conn.roots.now, await addedDirs($), isWindows($))
+    if (roots !== undefined) trace($, `workspace roots ${JSON.stringify(roots)}`)
     const begun = await request($, conn, 'turn/start', {
       threadId: conn.threadId,
       input: [{ type: 'text', text: asked, text_elements: [] }],
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
+      ...(roots === undefined ? {} : { runtimeWorkspaceRoots: roots }),
     })
     if (begun.error !== undefined) {
       await fail(`Codex could not start the turn: ${begun.error.message ?? 'unknown error'}`)
       return
     }
+    if (roots !== undefined && conn.roots !== undefined) conn.roots.now = roots
     conn.turnId = begun.result?.turn?.id as string | undefined
   }
 
