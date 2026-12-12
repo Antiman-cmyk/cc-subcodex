@@ -65,7 +65,7 @@ def leave_none_added_dir(c: Case):
     target = os.path.join(added, 'mark')
     s = claude(c, [codex_task('Create the mark file in the added directory.')], [[run(touch(target))], answer('Done.')],
                extra=('--add-dir', added))
-    c.check(s.traced('workspace roots') and json.dumps(added)[1:-1] in s.log, "the directory added to the session is a workspace root of Codex's thread")
+    c.check(s.traced('workspace roots') and json.dumps(os.path.normpath(added))[1:-1] in s.log, "the directory added to the session is a workspace root of Codex's thread")
     c.check(os.path.exists(target), "Codex's sandbox let it write there, without asking for leave")
     c.check('reviewer' not in s.said(), 'no reviewer line')
 
