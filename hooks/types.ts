@@ -175,6 +175,8 @@ export type Agent = {
   turns: number
   /** Codex's thread, which a later turn resumes. */
   threadId: string | undefined
+  /** The directories the mod added to the workspace roots of Codex's thread, beyond Codex's own. */
+  roots: string[]
   /** The app-server this agent's Codex turns run under, while one is up. */
   conn: Conn | undefined
   /** Usage limits reported during this turn, for /subcodex. */

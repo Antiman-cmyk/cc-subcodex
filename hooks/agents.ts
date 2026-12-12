@@ -59,6 +59,7 @@ export const newAgent = (
   hasResult: false,
   turns: 0,
   threadId: undefined,
+  roots: [],
   conn: undefined,
   limits: new Map(),
   spent: [],
@@ -114,6 +115,7 @@ export async function recordPath($: EngineInterface, agentId: string): Promise<s
 /** What an agent's record holds. */
 export type AgentRecord = {
   threadId?: string
+  roots?: string[]
   settings?: Settings
   mode?: string
   cwd?: string
@@ -137,6 +139,7 @@ export async function remember(
       if (path === undefined) return
       const record: AgentRecord = {
         threadId: agent.threadId,
+        roots: agent.roots,
         settings: agent.settings,
         mode: agent.mode,
         cwd: agent.cwd,
@@ -178,6 +181,7 @@ export async function agentOf(
     kept?.cwd,
   )
   agent.threadId = kept?.threadId
+  agent.roots = kept?.roots ?? []
   agent.caller = kept?.caller
   agent.unsent = kept?.unsent ?? []
   agent.isWorkflow = kept?.isWorkflow ?? false

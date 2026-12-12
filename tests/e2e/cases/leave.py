@@ -5,7 +5,7 @@ import os
 import re
 
 from ..harness import CODEX, Case, case, claude, codex_task
-from ..mocks import answer, run, say, touch, use
+from ..mocks import agent_id, answer, call, latest, run, say, touch, use
 
 WHY = 'The task asks to create this file outside the workspace.'
 
@@ -90,3 +90,21 @@ def leave_cwd_refused(c: Case):
     c.check(agent and agent[0]['error'] and "cwd is not the absolute path of a directory: relative/dir" in agent[0]['text'],
             f"a cwd that is not an absolute directory refuses the call ({agent[0]['text'][:200] if agent else 'no call'!r})")
     c.check(not s.agents, 'no Codex agent started')
+
+
+@case
+def leave_added_dir_gone_after_resume(c: Case):
+    c.plain()
+    added = os.path.join(c.home, 'added')
+    os.makedirs(added, exist_ok=True)
+    first_mark, second_mark = os.path.join(added, 'first'), os.path.join(added, 'second')
+    first = claude(c, [codex_task('Create the first mark in the added directory.')], [[run(touch(first_mark))], answer('Done.')],
+                   mode='auto', extra=('--add-dir', added))
+    c.check(os.path.exists(first_mark), 'first session: Codex wrote in the directory added to it')
+    ask = [lambda body: call('SendMessage', to=agent_id(body), message='Create the second mark.', summary='Another mark'),
+           say('Waiting for the agent.'),
+           lambda body: say(f'Its answer: {latest(body)}')]
+    second = claude(c, ask, [[run(touch(second_mark))], answer('Tried.')], mode='auto', resume=first.id)
+    c.check(re.search(r'subcodex: resume \S+: ok', second.log), "a new process without the directory: the mod reopened Codex's own thread")
+    c.check('Tried.' in second.report(), f'Codex ran the command and ended its turn (got {second.report()!r})')
+    c.check(not os.path.exists(second_mark), "Codex's sandbox no longer lets it write there")

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { afresh, policyFor, promptFor, rootsFor } from '../../hooks/turn'
+import { afresh, policyFor, promptFor, rootsFor, rootsWithout } from '../../hooks/turn'
 
 // How a thread is opened, and the prompt for a thread that lacks earlier messages.
 
@@ -38,6 +38,14 @@ describe("a turn's workspace roots", () => {
 
   test("a directory the session no longer has is taken out, back to Codex's own", () => {
     expect(rootsFor(base, [...base, 'D:\\extra'], [], true)).toEqual(base)
+  })
+
+  test("a reopened thread's roots, less those the mod added, are Codex's own: one the session no longer has is taken out", () => {
+    const reopened = [...base, 'D:\\extra']
+    const own = rootsWithout(reopened, ['d:/EXTRA/'], true)
+    expect(own).toEqual(base)
+    expect(rootsFor(own, reopened, [], true)).toEqual(base)
+    expect(rootsFor(own, reopened, ['D:\\extra'], true)).toBeUndefined()
   })
 })
 
