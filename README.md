@@ -39,7 +39,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Effort**: the Agent tool's `effort` parameter (low / medium / high / xhigh / max).
 - **Model**: make the first line of the prompt `@codex model=<Codex model id>`. The line is not passed to Codex. It also accepts `effort=<level>`, including `ultra`.
 - **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The task title shows the model and effort in use.
-- **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces, makes that directory Codex's working directory in place of the session's. A path that is not a directory refuses the call.
+- **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces: the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
 - **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
 - **Steering**: a message sent while the agent runs goes into Codex's current turn. One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
 - **Stopping**: stopping the agent interrupts Codex's current turn. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.

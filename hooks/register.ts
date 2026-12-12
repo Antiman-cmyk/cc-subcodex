@@ -144,7 +144,7 @@ export const register: Register = on => {
         "Model: the Agent tool's `model` parameter names Claude models and does not apply here; to choose a Codex model, make the first line of the prompt `@codex model=<id>`" +
         (models.length > 0 ? `, where <id> is one of ${models.join(', ')}. ` : '. ') +
         'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks, ' +
-        "and `cwd=<absolute path>`: the directory Codex works in, such as a git worktree, in place of this session's; Codex's sandbox lets it write there and not in this session's directory. Quote a path that has spaces. " +
+        "and `cwd=<absolute path>`: the task's project directory, such as a git worktree, when it is not this session's; Codex works there instead. Quote a path with spaces. " +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
       // Command, Edit and Write rows mirror Codex's commands and edits; any other call of them is refused.
