@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, note, patch, run, search, touch, use
+from ..mocks import LINES, answer, metadata, note, patch, run, search, touch, use
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -68,6 +68,35 @@ def context_default(c: Case):
     links = [path for path in glob.glob(f'{c.home}/.claude/subcodex/codex-home/*') if os.path.islink(path) and os.path.realpath(path) == os.path.realpath(f'{c.home}/.codex/config.toml')]
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
 
+
+
+@case
+def context_elsewhere(c: Case):
+    c.git()
+    # The session's project: a committed CLAUDE.md, changed since; a skill not committed.
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is HEAD-OWL-1.\n')
+    subprocess.run(['git', 'add', 'CLAUDE.md'], cwd=c.folder, check=True, capture_output=True)
+    subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'notes'], cwd=c.folder, check=True, capture_output=True)
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is TREE-OWL-2.\n')
+    os.makedirs(f'{c.folder}/.claude/skills/tree-only', exist_ok=True)
+    open(f'{c.folder}/.claude/skills/tree-only/SKILL.md', 'w').write('---\nname: tree-only\ndescription: A test skill.\n---\nWrite OWL.\n')
+    # Another directory, with instructions and a skill of its own.
+    elsewhere = os.path.join(c.home, 'elsewhere dir')
+    os.makedirs(f'{elsewhere}/.claude/skills/else-only', exist_ok=True)
+    open(f'{elsewhere}/CLAUDE.md', 'w').write('The project codeword is ELSE-OWL-3.\n')
+    open(f'{elsewhere}/.claude/skills/else-only/SKILL.md', 'w').write('---\nname: else-only\ndescription: A test skill.\n---\nWrite OWL.\n')
+    s = claude(c, [codex_task('Say what you were given.', isolation='worktree'),
+                   codex_task('Say what you were given.', head=f'@codex model={CODEX} cwd="{elsewhere}"')],
+               [answer('Noted.'), answer('Noted.')])
+    asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
+             if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
+    c.check(len(asked) == 2, f'each agent asked Codex once ({len(asked)})')
+    c.check(asked and re.search(r'worktrees', asked[0]), 'the first worked in its worktree')
+    c.check(len(asked) > 1 and json.dumps(os.path.normpath(elsewhere))[1:-1] in asked[1], "the second in the @codex line's cwd")
+    for at, text in enumerate(asked):
+        c.check('TREE-OWL-2' in text and 'HEAD-OWL-1' not in text and 'ELSE-OWL-3' not in text,
+                f"agent {at + 1}: the instruction files are the session's, as loaded in its project")
+        c.check('tree-only' in text and 'else-only' not in text, f"agent {at + 1}: the project skills are the session's project's")
 
 def _trusted_hooks(c: Case) -> str:
     """The person's Codex config once they have trusted the hooks of their Codex home, as Codex writes it: a Codex
@@ -169,3 +198,18 @@ def search_default(c: Case):
     lines = [line for line in s.said().split('[Codex ') if line.startswith('searched the web')]
     c.check(lines and 'latest stable Python release' in lines[0], 'a web search is a line that names what was searched for')
     c.check(re.search(r'3\.\d+', s.report()), 'and Codex answered')
+
+
+@case
+def held_default(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Explain what the overflow in parse.c makes possible.')],
+               # The service holds the response back for a safety check, then lets it go.
+               [[metadata(type='safety_buffering', use_cases=['cyber'], reasons=['policy-check'], retry_model='mock-faster'),
+                 metadata(type='safety_buffering_released'), answer('It lets a long name overwrite the return address.')]])
+    said = s.said()
+    lines = [line for line in said.split("[Codex's service ") if line.startswith('is holding back')]
+    c.check(lines and all(word in lines[0] for word in (CODEX, 'cyber', 'policy-check', 'mock-faster')),
+            f'a safety check holding the response back is a line, with its model, use cases, reasons and faster model ({lines[:1]})')
+    c.check(f"[Codex's service released the response of {CODEX}]" in said, 'its release is a line')
+    c.check(s.report() == 'It lets a long name overwrite the return address.', f'and Codex answered ({s.report()!r})')

@@ -151,14 +151,9 @@ export async function request(
  * Starts an app-server (`openOnce`), up to three times if it exits at once:
  * servers started together on a fresh Codex home can fail to set up its state.
  */
-export async function openConn(
-  $: EngineInterface,
-  bin: string,
-  home: string,
-  cwd: string,
-): Promise<Conn> {
+export async function openConn($: EngineInterface, bin: string, home: string): Promise<Conn> {
   for (let tries = 1; ; tries++) {
-    const conn = await openOnce($, bin, home, cwd)
+    const conn = await openOnce($, bin, home)
     if (conn.isUp || conn.isStopped || tries === 3) return conn
     trace($, `app-server gave no answer (try ${tries}); starting it again`)
     await closeConn($, conn, false)
@@ -167,12 +162,7 @@ export async function openConn(
 }
 
 /** Starts an app-server on the mod's Codex home, logs it in and gives it Claude's skills. */
-async function openOnce(
-  $: EngineInterface,
-  bin: string,
-  home: string,
-  cwd: string,
-): Promise<Conn> {
+async function openOnce($: EngineInterface, bin: string, home: string): Promise<Conn> {
   const name = Math.random().toString(36).slice(2, 12)
   const pidFile = `${home}/${RUN_DIR}/${name}.pid`
   const config = await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => '')
@@ -210,6 +200,7 @@ async function openOnce(
     nextId: 1,
     threadId: undefined,
     turnId: undefined,
+    roots: undefined,
     contextTokens: undefined,
     warned: new Set(),
     steers: new Map(),
@@ -224,6 +215,8 @@ async function openOnce(
   // The connection is returned even when start-up fails, so that it is closed.
   try {
     conn.child = (await $.process.open({ argv: serve.argv, env: { CODEX_HOME: `${home}/${CODEX_HOME}` } })).token
+    // The helper's own script, where it takes it on stdin, comes before the server's messages.
+    if (serve.stdin !== undefined) await $.process.send({ token: conn.child, text: serve.stdin })
     const greeted = await request($, conn, 'initialize', {
       clientInfo: { name: PLUGIN, title: PLUGIN, version: await versionOf($) },
       capabilities: { experimentalApi: true },
@@ -240,7 +233,7 @@ async function openOnce(
     const account = await request($, conn, 'account/read', {})
     // A provider of its own (an API key) needs no OpenAI login.
     conn.isLoggedIn = account.result?.account != null || account.result?.requiresOpenaiAuth === false
-    const roots = await skillRoots($, home, cwd)
+    const roots = await skillRoots($, home)
     if (roots.length > 0) {
       const set = await request($, conn, 'skills/extraRoots/set', { extraRoots: roots })
       trace($, `skills: ${roots.length} folders ${set.error === undefined ? 'given' : `refused (${set.error.message})`}`)
@@ -254,7 +247,7 @@ async function openOnce(
   return conn
 }
 
-/** Stops the server (interrupting a turn in flight) and removes its pid file. */
+/** Removes the server's pid file, then stops the server (interrupting a turn in flight). */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
@@ -268,6 +261,7 @@ export async function closeConn(
     }).catch(() => undefined)
   }
   conn.hasEnded = true
-  if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
+  // Ending the server's tree can last until the session's exit.
   await hostRun($, 'leave', [conn.pidFile]).catch(() => undefined)
+  if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
 }

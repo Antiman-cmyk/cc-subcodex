@@ -4,10 +4,11 @@ import type { Host } from './host'
 // The mod's host work on Windows, in PowerShell 7 (`pwsh`).
 //
 // A helper process starts the server on its own stdin and output, which the
-// engine holds open (`$.process.open`), and waits for it to end. The helper
-// holds the server's pid file (`<name>.pid`) open, and the file is deleted
-// when the helper ends, however it ends: a pid file held open is a server at
-// work. Links are symbolic links (Developer Mode, or an administrator).
+// engine holds open (`$.process.open`), and waits for it to end. The helper's
+// script comes first on that stdin, up to a NUL character. The helper holds
+// the server's pid file (`<name>.pid`) open, and the file is deleted when the
+// helper ends, however it ends: a pid file held open is a server at work.
+// Links are symbolic links (Developer Mode, or an administrator).
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -235,6 +236,18 @@ $version = & $a[0] --version 2>$null
 Say ((@($version) -join [char]10).Trim())
 `
 
+/**
+ * A script that reads a script from stdin, as UTF-8, up to a NUL character,
+ * one byte at a time, and runs it: what follows the NUL stays on stdin.
+ */
+const READ_TO_NUL = encoded(
+  [
+    '$in = [Console]::OpenStandardInput(); $script = [IO.MemoryStream]::new()',
+    'while (($byte = $in.ReadByte()) -gt 0) { $script.WriteByte($byte) }',
+    '& ([scriptblock]::Create([Text.UTF8Encoding]::new($false).GetString($script.ToArray())))',
+  ].join('\n'),
+)
+
 /** A script given on stdin, after the shared functions; the command line holds `READ_STDIN` alone. */
 const piped = (script: string) => (args: readonly string[]) => ({
   argv: [...PWSH, READ_STDIN],
@@ -245,8 +258,8 @@ const piped = (script: string) => (args: readonly string[]) => ({
 const inline = (script: string) => (args: readonly string[]) => ({ argv: pwsh(script, args) })
 
 export const WINDOWS: Host = {
-  // On the command line, after the shared functions: its stdin is the server's.
-  serve: inline(`${COMMON}${SERVE}`),
+  // On stdin up to a NUL, after the shared functions: the rest of its stdin is the server's.
+  serve: args => ({ argv: [...PWSH, READ_TO_NUL], stdin: `${headOf(args)}\n${COMMON}${SERVE}\0` }),
   // A stopped server's pid file goes with its helper.
   leave: () => ({ argv: [] }),
   look: piped(LOOK),

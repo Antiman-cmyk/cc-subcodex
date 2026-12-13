@@ -111,6 +111,12 @@ def search(query: str) -> dict:
     return {'type': 'web_search_call', 'status': 'completed', 'action': {'type': 'search', 'query': query}}
 
 
+def metadata(**fields: Any) -> dict:
+    """The service's word on the response under way, in its stream and not an item of it: a safety check holding
+    the response back (`type='safety_buffering'`), and letting it go (`type='safety_buffering_released'`)."""
+    return {'type': 'response.metadata', 'metadata': fields}
+
+
 def outputs(body: dict) -> list[str]:
     """The output of every tool Codex has called in this thread, oldest first."""
     found = []
@@ -279,6 +285,8 @@ class Mocks:
                            'rationale': 'The task asks for it.' if mocks.reviewer == 'allow' else 'Not something the task needs.'}
                 items = [answer(json.dumps(verdict))] if is_reviewer else mocks._codex_step(body)
                 for item in items:
+                    if item['type'] == 'response.metadata':
+                        continue
                     item.setdefault('id', mocks._next_id('item'))
                     if item['type'] in ('function_call', 'custom_tool_call'):
                         item.setdefault('call_id', mocks._next_id('call'))
@@ -286,6 +294,9 @@ class Mocks:
                 response = mocks._next_id('resp')
                 events = [{'type': 'response.created', 'response': {'id': response}}]
                 for item in items:
+                    if item['type'] == 'response.metadata':
+                        events.append({**item, 'response_id': response})
+                        continue
                     events.append({'type': 'response.output_item.added', 'item': item})
                     if item['type'] == 'message':
                         for part in item['content']:

@@ -265,6 +265,18 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
       ),
     ]
   }
+  if (message.method === 'model/safetyBuffering/updated') {
+    // The service holds a response back for a safety check, and later lets it go.
+    const model = String(params.model ?? 'the model')
+    if (params.showBufferingUi !== true) return [aside(`Codex's service released the response of ${model}`)]
+    const named = (label: string, values: unknown): string[] =>
+      Array.isArray(values) && values.length > 0 ? [`${label}: ${values.map(String).join(', ')}`] : []
+    const about = [...named('use cases', params.useCases), ...named('reasons', params.reasons)]
+    const faster = params.fasterModel == null ? '' : `; it names ${String(params.fasterModel)} as a faster model to retry with`
+    return [
+      aside(`Codex's service is holding back the response of ${model} for a safety check${about.length === 0 ? '' : ` (${about.join('; ')})`}${faster}`),
+    ]
+  }
   if (message.method === 'warning') {
     const said = String(params.message ?? '')
     return [{ t: 'text', text: `[Codex warning: ${said}]`, isAside: true, once: said }]
