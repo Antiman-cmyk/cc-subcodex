@@ -28,12 +28,13 @@ import {
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   ROW_TOKENS,
+  STILL_RUNNING_MS,
   SYNTHETIC,
   TYPE,
   codexModel,
 } from './config'
 import { editResult } from './edits'
-import { dropOutput, registerLive } from './live'
+import { dropOutput, liveOutput, registerLive } from './live'
 import { trace } from './log'
 import {
   LOCAL_MODEL,
@@ -99,16 +100,19 @@ function editAnswer(agentId: string, toolUseId: string) {
   return { result: editResult(edit) as never }
 }
 
-/** The run's next event; undefined once the call is stopped, the event then kept for whoever reads next. */
+/**
+ * The run's next event; undefined once the call is stopped, or its read cut
+ * short with it, the event then kept for whoever reads next.
+ */
 async function pullUntil(run: Run, signal: AbortSignal): Promise<Ev | undefined> {
   if (signal.aborted) return undefined
-  const pulled = run.pull()
+  const pulled = run.pull(true)
   let onStop = (): void => undefined
   const stopped = new Promise<undefined>(resolve => {
     onStop = () => resolve(undefined)
     signal.addEventListener('abort', onStop, { once: true })
   })
-  const ev = await Promise.race([pulled, stopped])
+  const ev = await Promise.race([pulled.catch(() => undefined), stopped])
   signal.removeEventListener('abort', onStop)
   if (ev === undefined) void pulled.then(late => run.buffered.push(late), () => undefined)
   return ev
@@ -565,12 +569,20 @@ export const register: Register = on => {
 }
 
 /**
+ * Whether an event comes from a new response of Codex's model (its reasoning,
+ * or its own message, which has an item id): Codex no longer waits on the tool
+ * calls before it.
+ */
+const isResponse = (ev: Ev): boolean =>
+  ev.t === 'responding' || ev.t === 'thinking' || (ev.t === 'text' && ev.isAside !== true && ev.id !== undefined)
+
+/**
  * The answer to a command row: the output of the command Codex ran, never a
  * run of the tool; undefined for a call outside a Codex agent.
  */
-async function commandAnswer(
+export async function commandAnswer(
   $: EngineInterface,
-  e: { agentId?: string; tool_use_id: string },
+  e: { agentId?: string; tool_use_id: string; command?: unknown },
   signal: AbortSignal,
 ): Promise<{ deny: string } | { result: { stdout: string; stderr: string; interrupted: boolean } } | undefined> {
   if (!(await isInCodex($, e.agentId))) return undefined
@@ -599,20 +611,45 @@ async function commandAnswer(
   const at = run.buffered.findIndex(ev => ev.t === 'cmd_done' && ev.id === itemId)
   const kept = at < 0 ? undefined : run.buffered.splice(at, 1)[0]
   if (kept?.t === 'cmd_done') return ended(outputOf(kept))
-  for (;;) {
-    const ev = await pullUntil(run, signal)
-    // The agent was stopped: its turn's end closes Codex.
-    if (ev === undefined) return ended({ result: { stdout: '', stderr: 'Stopped.', interrupted: true } })
-    if (ev.t === 'cmd_done' && ev.id === itemId) return ended(outputOf(ev))
-    run.buffered.push(ev)
-    if (ev.t === 'done') {
-      return ended({
-        result: {
-          stdout: '',
-          stderr: 'Codex ended before this command reported its output.',
-          interrupted: true,
-        },
-      })
+  // A command still running once Codex goes on with other work, or after STILL_RUNNING_MS, is
+  // answered as running, with its output so far; Codex keeps it running, and its end is a row of its own.
+  const running = async (note: string) => {
+    run.background.set(itemId, String(e.command ?? ''))
+    const output = await liveOutput($, e.tool_use_id).catch(() => '')
+    return ended({ result: { stdout: output, stderr: `Still running${note}. A later row shows how it ended.`, interrupted: false } })
+  }
+  const waiting = new AbortController()
+  let isLong = false
+  const stop = (): void => waiting.abort()
+  if (signal.aborted) stop()
+  signal.addEventListener('abort', stop, { once: true })
+  const timer = $.clock.after(STILL_RUNNING_MS, () => {
+    isLong = true
+    stop()
+  })
+  try {
+    for (;;) {
+      const ev = await pullUntil(run, waiting.signal)
+      if (ev === undefined && isLong && !signal.aborted) {
+        return running(` after ${STILL_RUNNING_MS / 60_000} minutes; Codex goes on with it`)
+      }
+      // The agent was stopped: its turn's end closes Codex.
+      if (ev === undefined) return ended({ result: { stdout: '', stderr: 'Stopped.', interrupted: true } })
+      if (ev.t === 'cmd_done' && ev.id === itemId) return ended(outputOf(ev))
+      run.buffered.push(ev)
+      if (ev.t === 'done') {
+        return ended({
+          result: {
+            stdout: '',
+            stderr: 'Codex ended before this command reported its output.',
+            interrupted: true,
+          },
+        })
+      }
+      if (isResponse(ev)) return running(': Codex went on with other work while it runs')
     }
+  } finally {
+    timer.cancel()
+    signal.removeEventListener('abort', stop)
   }
 }

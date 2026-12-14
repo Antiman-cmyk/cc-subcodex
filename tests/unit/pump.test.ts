@@ -65,6 +65,31 @@ describe("the server's messages", () => {
     expect(state.reads).toBe(1)
   })
 
+  test('a read cut short fails its own reader; one who joined it reads anew, and nothing is lost', async () => {
+    const { conn, state } = connOf([note('item/started', 'root')])
+    const next = conn.next
+    let cut = (): void => undefined
+    conn.next = async () => {
+      conn.next = next
+      state.reads++
+      await new Promise<void>(resolve => {
+        cut = resolve
+      })
+      throw new Error('The operation was aborted.')
+    }
+    const taken: string[] = []
+    conn.route = async m => {
+      taken.push(String(m.method))
+    }
+    const own = pump(conn)
+    const joined = pump(conn)
+    cut()
+    expect(await own.then(() => 'read', error => String(error))).toBe('Error: The operation was aborted.')
+    expect(await joined).toBe(true)
+    expect(taken).toEqual(['item/started'])
+    expect(state.reads).toBe(2)
+  })
+
   test('once the server has ended, a pump says so', async () => {
     const { conn } = connOf([])
     expect(await pump(conn)).toBe(false)

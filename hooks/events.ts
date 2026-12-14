@@ -109,6 +109,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
   ) {
     return [{ t: 'thinking', text: String(params.delta ?? ''), id: String(params.itemId) }]
   }
+  if (message.method === 'item/started' && item?.type === 'reasoning') return [{ t: 'responding' }]
   if (message.method === 'item/started' && item?.type === 'commandExecution') {
     const description = actionsText(item.commandActions)
     return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]

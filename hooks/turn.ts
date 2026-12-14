@@ -24,6 +24,7 @@ function failedRun(text: string): Run {
     end: () => undefined,
     buffered: [],
     tools: new Map(),
+    background: new Map(),
     edits: new Map(),
     calls: new Map(),
     reply: async () => undefined,
@@ -320,10 +321,12 @@ function codexRun(
   if (conn.threadId !== undefined) conn.route = route
 
   const pull = run.pull
-  run.pull = async () => {
+  run.pull = async isCuttable => {
     try {
       return await pull()
     } catch (error) {
+      // A read cut short takes nothing from the server: a later pull reads on.
+      if (isCuttable === true && isAbort(error)) throw error
       conn.hasEnded = true
       if (!isAbort(error)) await fail(`The connection to Codex failed: ${error instanceof Error ? error.message : String(error)}`)
       run.end()
@@ -401,8 +404,8 @@ export async function startTurn(
   }
   const run = codexRun($, agent, agentId, agent.conn, cwd, said, prompt)
   const pull = run.pull
-  run.pull = async () => {
-    const ev = await pull()
+  run.pull = async isCuttable => {
+    const ev = await pull(isCuttable)
     if (ev.t === 'limits') for (const limit of ev.limits) agent.limits.set(limitKey(limit), limit)
     return ev
   }

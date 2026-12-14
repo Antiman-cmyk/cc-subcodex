@@ -3,7 +3,7 @@ import json
 import random
 
 from ..harness import COMMAND_ROW, Case, case, claude, codex_task, is_codex_model, no_claude_spend, until_running
-from ..mocks import LINES, agent_id, answer, call, latest, outputs, results, run, say, use
+from ..mocks import LINES, agent_id, answer, call, latest, outputs, results, run, run_for, say, sh, use, wait_on
 
 SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
 
@@ -74,6 +74,30 @@ def steer_auto(c: Case):
     c.check(any('BANANA' in e for e in echoes) and not any('APPLE' in e for e in echoes), f'Codex acted on it: it echoed BANANA, not APPLE ({echoes})')
     c.check(not s.traced('Codex turn 2'), 'the message did not also start a second Codex turn that does the task again')
     c.check('BANANA' in s.report(), "Codex's own report says BANANA")
+
+
+@case
+def steer_running_auto(c: Case):
+    c.plain()
+    # Codex waits on its long command in parts (on Windows of 10 s and 5 s at the least). The message, sent during
+    # the first, reaches the agent when its row ends, as Codex answers again; Codex takes it after the part it is
+    # in, the command still running.
+    taken = []
+    def codex(body: dict):
+        text = json.dumps(body.get('input', []))
+        if 'BANANA' in text:
+            taken.append('Process exited' in text)
+            return answer('I heard BANANA.')
+        return answer('I heard nothing.') if 'Process exited' in text else wait_on(body, 3000)
+    main = [codex_task('Run the long command, and say what you hear.', background=True),
+            call('Bash', command=until_running(sh('sleep 25', 'sleep 25; echo END')), timeout=60000),
+            lambda body: call('SendMessage', to=agent_id(body), message='The fruit word is BANANA.', summary='A word'),
+            say('Waiting for the agent.'),
+            lambda body: say(f'Its report: {latest(body)}')]
+    s = claude(c, main, [[run_for('sleep 25; echo END', 6000)], *[codex] * 8], mode='auto')
+    c.check(s.traced('passed on to Codex'), 'the message was passed into the Codex turn in flight')
+    c.check(taken[:1] == [False], f'Codex had it while its command still ran ({taken})')
+    c.check('BANANA' in s.report(), f"Codex's report says BANANA ({s.report()!r})")
 
 
 @case

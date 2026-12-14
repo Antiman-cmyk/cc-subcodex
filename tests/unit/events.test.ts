@@ -42,6 +42,10 @@ describe("Codex's commands and edits", () => {
     ])
   })
 
+  test("the start of Codex's reasoning marks a new response, and draws nothing", () => {
+    expect(fromThread({ method: 'item/started', params: { item: { type: 'reasoning', id: 'r1' } } }, newSeen())).toEqual([{ t: 'responding' }])
+  })
+
   test('a command that was refused leave ends with no exit code', () => {
     const done = fromThread(completed({ type: 'commandExecution', id: 'exec-2', status: 'declined', aggregatedOutput: null, exitCode: null }), newSeen())
     expect(done).toEqual([{ t: 'cmd_done', id: 'exec-2', output: '', exitCode: null }])

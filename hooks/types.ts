@@ -23,6 +23,9 @@ export type Ev =
   | { t: 'ctool'; rpc: number | string; name: string; args: Record<string, unknown> }
   // Codex compacted its own context, which had reached so many tokens.
   | { t: 'compacted'; tokens?: number }
+  // Codex's model began a response (its reasoning started): Codex is no
+  // longer waiting on the tool calls before it. Not shown.
+  | { t: 'responding' }
   // Codex's latest request to its model: the tokens its context held, and what it used.
   | { t: 'usage'; tokens: number; used: Tokens }
   // How much of the person's Codex usage limits is used. Counted, not shown.
@@ -42,8 +45,11 @@ export type Limit = {
 
 /** One Codex turn in flight, as the agent's transcript shows it. */
 export type Run = {
-  /** The next event. */
-  pull: () => Promise<Ev>
+  /**
+   * The next event. `isCuttable`: a read cut short with the reader's hook
+   * rejects, and the run goes on; otherwise it ends the run.
+   */
+  pull: (isCuttable?: boolean) => Promise<Ev>
   /** Adds an event of the turn's, for the next pull. */
   push: (ev: Ev) => Promise<void>
   /** True once the turn's end is pushed, or the server has ended. */
@@ -54,6 +60,8 @@ export type Run = {
   buffered: Ev[]
   /** tool_use_id of a mirrored command row -> the Codex item it mirrors. */
   tools: Map<string, string>
+  /** Codex item -> command line, of commands whose row ended while they ran: their end is a row of its own. */
+  background: Map<string, string>
   /** tool_use_id of a mirrored Edit or Write call -> the edit it shows. */
   edits: Map<string, Extract<Ev, { t: 'edit' }>>
   /** tool_use_id of a row made for something Codex asked of the session -> what it asked. */

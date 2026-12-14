@@ -103,8 +103,15 @@ export const isAbort = (error: unknown): boolean =>
  * the one in flight. The route never waits for a response itself. False once
  * the server has ended.
  */
-export function pump(conn: Conn): Promise<boolean> {
-  if (conn.reading !== undefined) return conn.reading
+export async function pump(conn: Conn): Promise<boolean> {
+  // A read cut short with another reader's hook took nothing: this reader reads anew.
+  for (let shared = conn.reading; shared !== undefined; shared = conn.reading) {
+    try {
+      return await shared
+    } catch (error) {
+      if (!isAbort(error)) throw error
+    }
+  }
   const read = async (): Promise<boolean> => {
     const message = (conn.route === undefined ? undefined : conn.held.shift()) ?? (await readMessage(conn))
     if (message === undefined) return false
