@@ -193,6 +193,8 @@ export type Agent = {
   unsent: string[]
   /** The messages the latest Codex turn was given. */
   given: string[]
+  /** Messages `session.receive` brought in the agent's turn, until their row in its transcript comes. */
+  received: string[]
   /** True for an agent started by a workflow's script. */
   isWorkflow: boolean
   /** Whether this workflow's native tool schema has been read. */

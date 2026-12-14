@@ -10,6 +10,7 @@ import {
   planned,
   readDirective,
   remember,
+  rowText,
   saidTo,
   settingsFor,
   typeOf,
@@ -69,6 +70,19 @@ async function settle(
 async function lastError($: EngineInterface, agentId: string): Promise<string | undefined> {
   const rows = await $.session.messages({ agentId }).catch(() => undefined)
   return Array.isArray(rows) ? rows.at(-1)?.toolResults?.find(result => result.isError)?.text : undefined
+}
+
+/**
+ * A message for an agent in its turn: kept in its record until Codex takes
+ * it, and passed into Codex's turn if one is in flight. `isFramed`: the text
+ * says who sent it.
+ */
+async function hear($: EngineInterface, agentId: string, agent: Agent, text: string, isFramed: boolean): Promise<void> {
+  const conn = agent.conn
+  agent.unsent = merged(agent.unsent, [text])
+  await remember($, agentId, agent)
+  const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, conn, text, isFramed).catch(() => false))
+  trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
 }
 
 /** Whether a call is made inside a Codex agent. */
@@ -441,21 +455,26 @@ export const register: Register = on => {
     return { result: images.length === 0 ? text : `${text}\n[${images.length === 1 ? 'An image' : `${images.length} images`} went to Codex with this result]` }
   })
 
-  // A message to an agent during its turn: kept in its record until Codex
-  // takes it, and passed into Codex's turn if one is in flight.
+  // A message to an agent during its turn, from its caller or another agent.
   on('session.receive', async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
-    if (
-      e.agentId !== undefined &&
-      agent?.turnId !== undefined &&
-      e.origin.kind !== 'task-notification' &&
-      e.text.trim() !== ''
-    ) {
-      const conn = agent.conn
-      agent.unsent = merged(agent.unsent, [e.text])
-      await remember($, e.agentId, agent)
-      const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, conn, e.text).catch(() => false))
-      trace($, `a message for agent ${e.agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
+    if (e.agentId !== undefined && agent?.turnId !== undefined && e.text.trim() !== '') {
+      agent.received.push(e.text)
+      if (e.origin.kind !== 'task-notification') await hear($, e.agentId, agent, e.text, false)
+    }
+    return next(e)
+  })
+
+  // Every message to an agent during its turn also comes as a row of its
+  // transcript; one `session.receive` did not bring (the person's own) is
+  // passed on as the row frames it, naming who sent it.
+  on('session.append', { message: { name: 'queued_command' } }, async ($, e, next) => {
+    const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
+    if (e.agentId !== undefined && agent?.turnId !== undefined) {
+      const text = rowText(e.message.content)
+      const at = agent.received.findIndex(one => text.includes(one))
+      if (at >= 0) agent.received.splice(at, 1)
+      else if (text !== '') await hear($, e.agentId, agent, text, true)
     }
     return next(e)
   })
@@ -506,6 +525,7 @@ export const register: Register = on => {
       agent.closing = undefined
       agent.carryOn = undefined
       agent.turnId = undefined
+      agent.received = []
       trace(
         $,
         `agent ${String(e.agentId).slice(-6)}: turn over (${e.reason})${isMidTurn ? ', Codex interrupted' : ''}`,

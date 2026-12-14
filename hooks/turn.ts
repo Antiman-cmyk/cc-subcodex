@@ -335,14 +335,16 @@ function codexRun(
 }
 
 /**
- * Passes a message from the agent's caller into Codex's turn in flight, and
- * keeps it in `conn.steers` until Codex answers. Returns whether there was a
- * turn to pass it to.
+ * Passes a message for the agent into Codex's turn in flight, and keeps it in
+ * `conn.steers` until Codex answers. `isFramed`: the text says who sent it;
+ * otherwise it is said to be from the agent's caller. Returns whether there
+ * was a turn to pass it to.
  */
 export async function steer(
   $: EngineInterface,
   conn: Conn,
   text: string,
+  isFramed = false,
 ): Promise<boolean> {
   const id = conn.nextId++
   if (conn.threadId === undefined || conn.turnId === undefined || conn.hasEnded) return false
@@ -357,7 +359,7 @@ export async function steer(
       input: [
         {
           type: 'text',
-          text: `A message from the agent that delegated this task, sent while you were working:\n${text}`,
+          text: isFramed ? text : `A message from the agent that delegated this task, sent while you were working:\n${text}`,
           text_elements: [],
         },
       ],

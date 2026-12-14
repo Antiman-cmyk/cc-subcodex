@@ -66,6 +66,7 @@ export const newAgent = (
   turnReport: '',
   unsent: [],
   given: [],
+  received: [],
   isWorkflow: false,
   isPrepared: false,
   outputSchema: undefined,
@@ -192,6 +193,15 @@ export async function agentOf(
   agent.isWorkflow = kept?.isWorkflow ?? false
   agents.set(agentId, agent)
   return agent
+}
+
+/** A row's text as the agent reads it, without the engine's `<system-reminder>` wrapper. */
+export function rowText(content: readonly { type: string; text?: string }[]): string {
+  const text = content
+    .map(block => (block.type === 'text' ? (block.text ?? '') : ''))
+    .join('\n')
+    .trim()
+  return text.replace(/^<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>$/, '$1')
 }
 
 /** Whether a user row is something said to the agent, not text the host adds. */

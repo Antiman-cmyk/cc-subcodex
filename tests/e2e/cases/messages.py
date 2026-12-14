@@ -69,6 +69,7 @@ def steer_auto(c: Case):
             lambda body: say(f'Its report: {latest(body)}')]
     s = claude(c, main, codex, mode='auto')
     c.check(s.traced('passed on to Codex'), 'the message reached Codex while it was at work, in the turn it was in')
+    c.check(s.log.count('subcodex: a message for agent') == 1, "it was passed on once: its row in the agent's transcript was not passed on again")
     echoes = [str(call['input'].get('command')) for call in s.calls(COMMAND_ROW) if 'echo' in str(call['input'].get('command'))]
     c.check(any('BANANA' in e for e in echoes) and not any('APPLE' in e for e in echoes), f'Codex acted on it: it echoed BANANA, not APPLE ({echoes})')
     c.check(not s.traced('Codex turn 2'), 'the message did not also start a second Codex turn that does the task again')
