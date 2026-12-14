@@ -39,6 +39,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Effort**: the Agent tool's `effort` parameter (low / medium / high / xhigh / max).
 - **Model**: make the first line of the prompt `@codex model=<Codex model id>`. The line is not passed to Codex. It also accepts `effort=<level>`, including `ultra`.
 - **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The task title shows the model and effort in use.
+- **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the task title then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
 - **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces: the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
 - **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
 - **Steering**: a message sent while the agent runs goes into Codex's current turn. One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
@@ -200,7 +201,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
-| `cases/codex.py` | A fix and the tokens it reports, action lines, context given to Codex (the session's, also to an agent working in a worktree or the `@codex` line's `cwd`), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check |
+| `cases/codex.py` | A fix and the tokens it reports, action lines, context given to Codex (the session's, also to an agent working in a worktree or the `@codex` line's `cwd`), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check, Fast mode from the `@codex` line (a sub-agent's requests too) |
 | `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the `@codex` line's `cwd` |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |

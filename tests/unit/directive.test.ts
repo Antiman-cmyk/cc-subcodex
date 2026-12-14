@@ -26,4 +26,10 @@ describe('the @codex line', () => {
     expect(read.asked).toEqual({ model: 'gpt-x', effort: 'low' })
     expect(read.rest).toBe('Go.')
   })
+
+  test('asks for Fast with the word fast alone, not inside a value', () => {
+    expect(readDirective('@codex model=gpt-x fast\nGo.').asked).toEqual({ model: 'gpt-x', effort: undefined, serviceTier: 'priority' })
+    expect(readDirective('@codex fast effort=low\nGo.').asked).toEqual({ model: undefined, effort: 'low', serviceTier: 'priority' })
+    expect(readDirective('@codex cwd="/a fast b" faster\nGo.').asked.serviceTier).toBeUndefined()
+  })
 })

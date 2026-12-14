@@ -213,3 +213,19 @@ def held_default(c: Case):
             f'a safety check holding the response back is a line, with its model, use cases, reasons and faster model ({lines[:1]})')
     c.check(f"[Codex's service released the response of {CODEX}]" in said, 'its release is a line')
     c.check(s.report() == 'It lets a long name overwrite the return address.', f'and Codex answered ({s.report()!r})')
+
+
+@case
+def fast_default(c: Case):
+    c.plain()
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('Counted.')]
+    sub = [[run(LINES)], answer('notes.txt has 3 lines.')]
+    s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.', head=f'@codex model={CODEX} fast')],
+               {'with a sub-agent': parent, 'Count the lines of notes.txt.': sub})
+    c.check(s.report() == 'Counted.', f"the result is Codex's own closing message (got {s.report()!r})")
+    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')]
+    tiers = [(r['body'].get('service_tier'), 'x-openai-subagent' in {k.lower() for k in r['headers']}) for r in requests]
+    c.check(any(sub for _, sub in tiers) and all(tier == 'priority' for tier, _ in tiers),
+            f"Codex's requests, its sub-agent's too, ask for the Fast tier ({tiers})")
