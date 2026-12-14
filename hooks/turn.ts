@@ -216,7 +216,7 @@ function codexRun(
 
   const begin = async (): Promise<void> => {
     const { bin, home, hasApprovalPolicy, isHostMissing } = await findCodex($)
-    const { model, effort } = agent.settings
+    const { model, effort, serviceTier } = agent.settings
     if (conn.isStopped) {
       run.end()
       return
@@ -248,6 +248,7 @@ function codexRun(
           threadId: agent.threadId,
           ...policy,
           ...(model === undefined ? {} : { model }),
+          ...(serviceTier === undefined ? {} : { serviceTier }),
         })
         id = opened.result?.thread?.id as string | undefined
         trace($, `resume ${agent.threadId}: ${id === undefined ? `failed (${opened.error?.message})` : 'ok'}`)
@@ -259,6 +260,7 @@ function codexRun(
           dynamicTools: toolsFor(agent.outputSchema, await $.tool.list()),
           developerInstructions: [CODEX_BRIEF, ...(await claudeInstructions($, home)), ...(agent.outputSchema === undefined ? [] : [`This workflow requires a structured result. Complete the task, then call ${RESULT} with the result, instead of ending with a prose report. The native workflow validates it; correct any errors returned by that tool.`])].join('\n\n'),
           ...(model === undefined ? {} : { model }),
+          ...(serviceTier === undefined ? {} : { serviceTier }),
         })
         id = opened.result?.thread?.id as string | undefined
         if (id === undefined) {
@@ -285,7 +287,7 @@ function codexRun(
       await remember($, agentId, agent)
       trace(
         $,
-        `thread ${id}: model ${opened?.result?.model}, approvals ${opened?.result?.approvalPolicy}/${opened?.result?.approvalsReviewer}, sandbox ${JSON.stringify(opened?.result?.sandbox?.type ?? opened?.result?.sandbox)}`,
+        `thread ${id}: model ${opened?.result?.model}, service tier ${opened?.result?.serviceTier}, approvals ${opened?.result?.approvalPolicy}/${opened?.result?.approvalsReviewer}, sandbox ${JSON.stringify(opened?.result?.sandbox?.type ?? opened?.result?.sandbox)}`,
       )
     }
     const roots = conn.roots === undefined ? undefined : rootsFor(conn.roots.base, conn.roots.now, await addedDirs($), isWindows($))
@@ -295,6 +297,7 @@ function codexRun(
       input: [{ type: 'text', text: asked, text_elements: [] }],
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
+      ...(serviceTier === undefined ? {} : { serviceTier }),
       ...(roots === undefined ? {} : { runtimeWorkspaceRoots: roots }),
     })
     if (begun.error !== undefined) {

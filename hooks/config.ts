@@ -17,6 +17,8 @@ export const SYNTHETIC = '<synthetic>'
  * marked as the mod's. The agent's rows report Codex's tokens under it.
  */
 export const codexModel = (model: string | undefined): string => `${model ?? 'codex'}-subcodex`
+/** The service tier of Codex's Fast mode, as its model catalog names it. */
+export const FAST_TIER = 'priority'
 
 /** The start of the id of every tool call the mod writes into an agent's conversation. */
 export const CALL_PREFIX = `toolu_${PLUGIN}_`

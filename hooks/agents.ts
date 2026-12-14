@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { findCodex } from './codex-home'
-import { AGENTS_DIR, COMPACT_MARK, TYPE } from './config'
+import { AGENTS_DIR, COMPACT_MARK, FAST_TIER, TYPE } from './config'
 import type { Agent, Settings } from './types'
 
 /** This session's Codex agents, by agent id. */
@@ -73,15 +73,16 @@ export const newAgent = (
 })
 
 /**
- * Reads a leading `@codex [model=<id>] [effort=<level>] [cwd=<path>]` line and
- * the prompt after it. A value with spaces is in double quotes.
+ * Reads a leading `@codex [model=<id>] [effort=<level>] [fast] [cwd=<path>]`
+ * line and the prompt after it. A value with spaces is in double quotes.
  */
 export function readDirective(prompt: string): { asked: Settings; cwd: string | undefined; rest: string } {
   const asked: Settings = { model: undefined, effort: undefined }
   let cwd: string | undefined
   const found = /^\s*@codex\b([^\n]*)\n?/.exec(prompt)
   if (found === null) return { asked, cwd, rest: prompt }
-  for (const [, key, quoted, bare] of (found[1] ?? '').matchAll(/(?:^|\s)([^\s=]+)=(?:"([^"]*)"|(\S*))/g)) {
+  for (const [, key, quoted, bare, word] of (found[1] ?? '').matchAll(/(?:^|\s)(?:([^\s=]+)=(?:"([^"]*)"|(\S*))|(fast)(?=\s|$))/g)) {
+    if (word !== undefined) asked.serviceTier = FAST_TIER
     const value = quoted ?? bare ?? ''
     if (value === '') continue
     if (key === 'model') asked.model = value
@@ -91,7 +92,10 @@ export function readDirective(prompt: string): { asked: Settings; cwd: string | 
   return { asked, cwd, rest: prompt.slice(found[0].length) }
 }
 
-/** Model: the `@codex` line, else Codex's config. Effort: the line, the call, else the config. */
+/**
+ * Model: the `@codex` line, else Codex's config. Effort: the line, the call,
+ * else the config. Service tier: the line's `fast`, else the config.
+ */
 export async function settingsFor(
   $: EngineInterface,
   prompt: string,
@@ -102,6 +106,7 @@ export async function settingsFor(
   return {
     model: asked.model ?? defaults.model,
     effort: asked.effort ?? callEffort ?? defaults.effort,
+    ...(asked.serviceTier === undefined ? {} : { serviceTier: asked.serviceTier }),
   }
 }
 

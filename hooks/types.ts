@@ -74,8 +74,8 @@ export type Sub = { name: string; isRunning: boolean }
 /** The tokens a request of Codex's used: its input, with the parts read from and written to the cache, and its output. */
 export type Tokens = { input: number; cached: number; cacheWrite: number; output: number }
 
-/** Which Codex model and reasoning effort a run uses; absent: Codex's own. */
-export type Settings = { model: string | undefined; effort: string | undefined }
+/** Which Codex model, reasoning effort and service tier a run uses; absent: Codex's own. */
+export type Settings = { model: string | undefined; effort: string | undefined; serviceTier?: string }
 
 /** One message of app-server's JSON-RPC, either way. */
 export type Rpc = {

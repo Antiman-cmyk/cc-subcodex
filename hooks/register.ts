@@ -143,7 +143,8 @@ export const register: Register = on => {
         "Effort: set the Agent tool's `effort` parameter. " +
         "Model: the Agent tool's `model` parameter names Claude models and does not apply here; to choose a Codex model, make the first line of the prompt `@codex model=<id>`" +
         (models.length > 0 ? `, where <id> is one of ${models.join(', ')}. ` : '. ') +
-        'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks, ' +
+        'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks; ' +
+        "`fast`, for Codex's Fast mode, which answers faster and for most models uses more of the usage limits: add it only when the user asks for it; " +
         "and `cwd=<absolute path>`: the task's project directory, such as a git worktree, when it is not this session's; Codex works there instead. Quote a path with spaces. " +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
@@ -192,8 +193,8 @@ export const register: Register = on => {
     }
     const settings = asked ?? (await settingsFor($, e.prompt, undefined))
     const mode = e.permissionMode
-    // The task's title shows the Codex model and effort.
-    const tag = [settings.model, settings.effort]
+    // The task's title shows the Codex model and effort, and Fast.
+    const tag = [settings.model, settings.effort, settings.serviceTier === undefined ? undefined : 'fast']
       .filter(part => part !== undefined)
       .join(' · ')
     const description =
