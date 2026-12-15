@@ -9,6 +9,8 @@ import {
   noteType,
   planned,
   readDirective,
+  recordOf,
+  recordPath,
   remember,
   rowText,
   saidTo,
@@ -228,11 +230,12 @@ export const register: Register = on => {
 
   // The agent's row among the background tasks shows the Codex model and
   // effort, and Fast; a workflow's agent's does not. Its description, which
-  // the main agent reads, is as written.
+  // the main agent reads, is as written. Drawing only reads: an agent not in
+  // memory is restored by its own turn alone.
   on('ui.render', { component: 'AgentRow', props: { type: TYPE } }, async ($, e, next) => {
-    noteType(e.props.id, TYPE)
-    const agent = await agentOf($, e.props.id)
-    const tag = agent === undefined || agent.isWorkflow ? '' : tagOf(agent.settings)
+    const path = agents.has(e.props.id) ? undefined : await recordPath($, e.props.id)
+    const agent = agents.get(e.props.id) ?? (path === undefined ? undefined : await recordOf($, path))
+    const tag = agent?.settings === undefined || agent.isWorkflow === true ? '' : tagOf(agent.settings)
     return next(tag === '' ? e : { ...e, props: { ...e.props, label: `${e.props.label} · ${tag}` } })
   })
 

@@ -44,8 +44,10 @@ test("a Codex agent's row shows its tag after the engine's words; another agent'
   // Stands for the machine: a home directory, and in it the mod's record of the Codex agent.
   on('env.get', (_$, e) => ({ value: e.name === 'HOME' || e.name === 'USERPROFILE' ? '/home/u' : undefined }))
   const settings = { model: 'gpt-x', effort: 'high', serviceTier: 'priority' }
+  let reads = 0
   on('fs.read', (_$, e) => {
     const id = /[\\/](agent-row-[a-z]+)\.json$/.exec(e.path)?.[1]
+    if (id === 'agent-row-codex') reads++
     if (id === 'agent-row-codex') return { value: JSON.stringify({ settings }) }
     if (id === 'agent-row-workflow') return { value: JSON.stringify({ settings, isWorkflow: true }) }
     return { deny: 'not found' }
@@ -53,6 +55,11 @@ test("a Codex agent's row shows its tag after the engine's words; another agent'
   const codex = await $.ui.mount(rowOf('agent-row-codex', 'subcodex:codex'))
   expect((await codex.find({ type: 'Text' }))?.text).toBe('Fix the bug · gpt-x · high · fast')
   await codex.unmount()
+  // Drawing does not restore the agent into memory, which only its own turn does: a second drawing reads the record again.
+  const again = await $.ui.mount(rowOf('agent-row-codex', 'subcodex:codex'))
+  expect((await again.find({ type: 'Text' }))?.text).toBe('Fix the bug · gpt-x · high · fast')
+  await again.unmount()
+  expect(reads).toBe(2)
   // A workflow's agent's row is the engine's.
   const workflow = await $.ui.mount(rowOf('agent-row-workflow', 'subcodex:codex'))
   expect((await workflow.find({ type: 'Text' }))?.text).toBe('Fix the bug')
