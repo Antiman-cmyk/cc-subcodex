@@ -177,30 +177,48 @@ def team_default(c: Case):
     c.check('/root' not in said, "no path of Codex's is shown")
 
 
-@case
-def subs_auto(c: Case):
+def _counted(c: Case, mode: str, last):
+    """Codex has a sub-agent count the lines of notes.txt, then ends its turn with `last`. Each of Codex's requests,
+    its sub-agent's too, reports 150,000 tokens in: no two fit in one row."""
     c.plain()
     parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
               [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
-              answer('My sub-agent counted 3 lines.')]
+              last]
     sub = [[note('Counting the lines of notes.txt.'), run(LINES)], answer('notes.txt has 3 lines.')]
-    # Each of Codex's requests, its sub-agent's too, reports 150,000 tokens in: no two fit in one row.
     s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.')],
-               {'Count the lines of notes.txt with': parent, 'Count the lines of notes.txt.': sub}, mode='auto', codex_input=150_000)
-    c.check(s.report() == 'My sub-agent counted 3 lines.', f"the result is Codex's own closing message (got {s.report()!r})")
-    said = s.said()
-    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
+               {'Count the lines of notes.txt with': parent, 'Count the lines of notes.txt.': sub}, mode=mode, codex_input=150_000)
+    c.check(s.report() == 'My sub-agent counted 3 lines.', f"the result is Codex's closing words (got {s.report()!r})")
     requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and {k.lower(): v for k, v in r['headers'].items()}.get('x-openai-subagent') != 'guardian']
     c.check(reported(s) == {f'{CODEX}-subcodex': [150_000 * len(requests), 10 * len(requests)]},
             f"the rows report the tokens of each of Codex's {len(requests)} requests once ({reported(s)})")
     prompts = {line['message']['id']: _prompt(line) for line in _lines(s) if line.get('type') == 'assistant' and _prompt(line)}
     c.check(prompts and max(prompts.values()) <= ROW_TOKENS, f'no row reports more than {ROW_TOKENS} tokens in ({sorted(prompts.values())})')
+    c.check(not any(r['kind'] == 'compacted' for r in s.rows), "the engine's copy of the context is never cut")
+    no_claude_spend(c, s)
+    return s
+
+
+@case
+def subs_auto(c: Case):
+    s = _counted(c, 'auto', answer('My sub-agent counted 3 lines.'))
+    said = s.said()
+    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
     checkpoints = [n for n, r in enumerate(s.rows) if r['kind'] == 'call' and r['name'].endswith('checkpoint')]
     closing = [n for n, r in enumerate(s.rows) if r['kind'] == 'text' and 'My sub-agent counted 3 lines.' in r['text']]
     c.check(len(closing) == 1 and len([n for n in checkpoints if n < closing[0]]) >= 2,
             f"checkpoint rows before Codex's closing message take what waited, and the message is written once ({len(checkpoints)} checkpoints)")
-    c.check(not any(r['kind'] == 'compacted' for r in s.rows), "the engine's copy of the context is never cut")
-    no_claude_spend(c, s)
+
+
+# Codex's turn ends on words along the way, with no final answer for the rows to wait before: more of its requests
+# are left unreported than one row takes when the turn ends.
+@case
+def backlog_auto(c: Case):
+    _counted(c, 'auto', [note('My sub-agent counted 3 lines.')])
+
+
+@case
+def backlog_default(c: Case):
+    _counted(c, 'default', [note('My sub-agent counted 3 lines.')])
 
 
 @case

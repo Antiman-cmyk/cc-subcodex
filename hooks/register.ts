@@ -248,9 +248,13 @@ export const register: Register = on => {
       // a row's worth, or on the last row of Codex's turn all that is left.
       const take = () => takeSpent(agent.spent, ROW_TOKENS)
       const takeAll = () => takeSpent(agent.spent)
+      const unreported = () => agent.spent.reduce((sum, one) => sum + one.input, 0)
       // More is unreported than the turn's last row can take beside Codex's closing request.
-      const isDue = () =>
-        agent.spent.length > 0 && agent.spent.reduce((sum, one) => sum + one.input, 0) + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
+      const isDue = () => agent.spent.length > 0 && unreported() + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
+      // Codex's turn is over, and more is unreported than one row takes.
+      const isBehind = () => agent.spent.length > 1 && unreported() > ROW_TOKENS
+      // A row of its own that takes a row's worth of the unreported.
+      const drain = () => toolStep(e, 0, callId(e, short, 'checkpoint'), CHECKPOINT, {}, '', take())
       const mockStep = async function* (request: MockRequest) {
         mockRequests.set(agentId, request)
         try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
@@ -266,11 +270,14 @@ export const register: Register = on => {
           agent.closing = undefined
           agent.carryOn = 'late'
         }
+        // Codex's turn is over: rows of their own take what is left before its closing message is given.
+        if ((agent.closing === 'echo' || agent.closing === 'deliver') && agent.spent.length > 0) return yield* drain()
         if (agent.closing === 'echo') {
           // Codex's closing message alone, as the agent's last words: its result.
           agent.closing = undefined
-          yield { kind: 'text', index: 0, text: agent.turnReport }
-          return yield* lastStep(e, agent.turnReport, takeAll())
+          const words = agent.turnReport !== '' || agent.hasResult ? agent.turnReport : NO_REPORT
+          if (words !== '') yield { kind: 'text', index: 0, text: words }
+          return yield* lastStep(e, words, takeAll())
         }
         if (agent.closing === 'deliver') {
           agent.closing = 'delivered'
@@ -344,28 +351,33 @@ export const register: Register = on => {
       trace($, `agent ${short}: Codex turn ${agent.turns} done`)
       if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
       // The streamed work stays in this step; what follows takes the next.
-      const checkpoint = (spent = take()) =>
-        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, spent)
+      const checkpoint = () =>
+        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
       // Messages sent during the turn that Codex did not take: it goes on with them.
       if (untaken(agent).length > 0) {
         agent.carryOn = 'late'
         return yield* checkpoint()
       }
-      if (agent.outputSchema !== undefined) {
-        if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
+      if (agent.outputSchema !== undefined && !agent.hasResult) {
         if (!agent.isReminded) {
           agent.isReminded = true
           agent.carryOn = 'remind'
           return yield* checkpoint()
         }
         agent.closing = 'deliver'
-        return yield* checkpoint(takeAll())
+        return yield* checkpoint()
       }
       // A workflow's agent has no hand-back tool: its last words are its result.
-      if (agent.mode === 'auto' && !agent.isWorkflow) {
+      if (!agent.hasResult && agent.mode === 'auto' && !agent.isWorkflow) {
         agent.closing = 'deliver'
-        return yield* checkpoint(takeAll())
+        return yield* checkpoint()
       }
+      // More is left than the last row takes: rows of their own take it first.
+      if (isBehind()) {
+        agent.closing = 'echo'
+        return yield* checkpoint()
+      }
+      if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
       if (agent.turnReport === '') {
         yield { kind: 'text', index: shown.block, text: NO_REPORT }
         return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
