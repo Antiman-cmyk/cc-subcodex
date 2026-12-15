@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { agentOf, merged, newAgent, recordPath, remember, saidTo, untaken } from '../../hooks/agents'
+import { agentOf, merged, newAgent, recordPath, remember, rowText, saidTo, untaken } from '../../hooks/agents'
 
 // The test runner's own timer, which the Mod API types do not declare.
 declare const setTimeout: (callback: (...args: unknown[]) => void, ms: number) => unknown
@@ -16,6 +16,14 @@ const agentWith = (turns: number) => ({
 const sessionOf = (rows: unknown) => ({ session: { messages: async () => rows } }) as unknown as EngineInterface
 
 describe('what the agent has been told', () => {
+  test("a message row's text is what the agent reads, without the engine's reminder wrapper", () => {
+    // As the engine stored the person's message to a running agent (2.1.345).
+    const said =
+      'The user sent a new message while you were working:\nHow long now?\n\nAddress the message above as you continue this turn.'
+    expect(rowText([{ type: 'text', text: `<system-reminder>\n${said}\n</system-reminder>` }])).toBe(said)
+    expect(rowText([{ type: 'text', text: said }, { type: 'image' }])).toBe(said)
+  })
+
   test('its task and each later message; those since its last reply are fresh', async () => {
     const rows = [
       { role: 'user', text: 'Fix the bug.', toolUses: [] },

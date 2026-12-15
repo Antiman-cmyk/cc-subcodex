@@ -20,6 +20,7 @@ const runOf = (events: Ev[]): Run => {
     },
     buffered: [],
     tools: new Map(),
+    background: new Map(),
     edits: new Map(),
     calls: new Map(),
     reply: async () => undefined,
@@ -54,6 +55,18 @@ describe('a step written from what Codex does', () => {
   test('on Windows, where the session has PowerShell, the command is a PowerShell call', async () => {
     const { result } = await step(runOf([{ t: 'cmd', id: 'exec-1', command: 'Get-Content notes.txt' }]), 'PowerShell')
     expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'PowerShell', input: { command: 'Get-Content notes.txt', description: 'Run by Codex' } }])
+  })
+
+  test("the end of a command whose row ended while it ran is a row of its own, answered with that end", async () => {
+    const end: Ev = { t: 'cmd_done', id: 'exec-1', output: 'done\n', exitCode: 0 }
+    const run = runOf([{ t: 'responding' }, end])
+    run.background.set('exec-1', 'make test')
+    const { chunks, result } = await step(run)
+    expect(chunks.filter(chunk => chunk.kind === 'text')).toEqual([])
+    expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'Bash', input: { command: 'make test', description: "How Codex's command ended" } }])
+    expect([...run.tools.values()]).toEqual(['exec-1'])
+    expect(run.background.size).toBe(0)
+    expect(run.buffered).toEqual([end])
   })
 
   test('a command is described as Codex read it, where it could tell', async () => {

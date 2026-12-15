@@ -18,6 +18,11 @@ export async function addOutput($: EngineInterface, toolUseId: string, text: str
   await update($, live, now => ({ ...now, [toolUseId]: `${now[toolUseId] ?? ''}${text}`.slice(-LIVE_CHARS) }))
 }
 
+/** The latest output kept for a running command's row. */
+export async function liveOutput($: EngineInterface, toolUseId: string): Promise<string> {
+  return (await read($, live))[toolUseId] ?? ''
+}
+
 /** Drops the output kept for rows whose tool_use_id starts with `prefix`: one row, or all of an agent's. */
 export async function dropOutput($: EngineInterface, prefix: string): Promise<void> {
   await update($, live, now =>

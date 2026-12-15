@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, metadata, note, patch, run, search, touch, use
+from ..mocks import LINES, answer, metadata, note, patch, run, run_for, search, sh, touch, use, wait_on
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -166,6 +166,36 @@ def _red_png(path: str) -> None:
     chunk = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
     open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 64, 64, 8, 2, 0, 0, 0))
                            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+@case
+def long_command_default(c: Case):
+    c.plain()
+    # Longer than a hook's own time: the row waits for the command, with the timer that would answer it early pending.
+    command = sh('sleep 15; echo SLEPT', 'Start-Sleep -Seconds 15; echo SLEPT')
+    s = claude(c, [codex_task('Sleep 15 seconds, then say so.')], [[run_for(command, 30000)], answer('Slept.')])
+    rows = [call for call in s.calls(COMMAND_ROW) if 'SLEPT' in str(call['input'].get('command'))]
+    c.check(len(rows) == 1 and rows[0]['error'] is False and 'SLEPT' in rows[0]['text'], f"the row ends with the command's output, not an error ({rows})")
+    c.check(s.report() == 'Slept.', f"the result is Codex's closing message ({s.report()!r})")
+
+
+@case
+def background_command_default(c: Case):
+    c.plain()
+    # Codex stops waiting on its command after 2 s (on Windows after 10 s at the least) and answers again, then
+    # waits on it to its end.
+    command = sh('for i in 1 2 3; do echo tick $i; sleep 2; done; echo END', '1..3 | ForEach-Object { echo "tick $_"; Start-Sleep -Seconds 6 }; echo END')
+    s = claude(c, [codex_task('Tick three times.')], [[run_for(command, 2000)], lambda body: wait_on(body, 30000), answer('Ticked.')])
+    rows = [call for call in s.calls(COMMAND_ROW) if 'tick' in str(call['input'].get('command'))]
+    c.check(len(rows) == 2, f'the command has two rows ({rows})')
+    if len(rows) != 2:
+        return
+    first, end = rows
+    c.check(first['error'] is False and 'Still running: Codex went on' in first['text'] and 'END' not in first['text'],
+            f"the first ends once Codex answers again, before the command ends ({first['text']!r})")
+    c.check(end['input'].get('description') == "How Codex's command ended" and end['error'] is False and 'tick 3' in end['text'] and 'END' in end['text'],
+            f"the second shows how it ended, with all its output ({end})")
+    c.check(s.report() == 'Ticked.', f"the result is Codex's closing message ({s.report()!r})")
 
 
 @case

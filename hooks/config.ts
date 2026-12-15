@@ -57,6 +57,13 @@ export const ROW_OUTPUT_TAIL = 6_000
 /** How much of a running command's latest output is kept. */
 export const LIVE_CHARS = 4_000
 /**
+ * How long a command row waits for Codex's command before it is answered as
+ * still running: under the 20 minutes the engine lets a `tool.call` hook wait.
+ */
+export const STILL_RUNNING_MS = 19 * 60_000
+/** The description of the row that shows how a command ended, where its own row ended first. */
+export const ENDED_LATER = "How Codex's command ended"
+/**
  * The most prompt tokens of Codex's requests one row reports together; a
  * larger request is reported alone.
  */

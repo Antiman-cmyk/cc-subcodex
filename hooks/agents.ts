@@ -66,6 +66,7 @@ export const newAgent = (
   turnReport: '',
   unsent: [],
   given: [],
+  received: [],
   isWorkflow: false,
   isPrepared: false,
   outputSchema: undefined,
@@ -108,6 +109,13 @@ export async function settingsFor(
     effort: asked.effort ?? callEffort ?? defaults.effort,
     ...(asked.serviceTier === undefined ? {} : { serviceTier: asked.serviceTier }),
   }
+}
+
+/** The Codex model and effort, and Fast, as an agent's row shows them. */
+export function tagOf(settings: Settings): string {
+  return [settings.model, settings.effort, settings.serviceTier === undefined ? undefined : 'fast']
+    .filter(part => part !== undefined)
+    .join(' · ')
 }
 
 /** The file of an agent's record (`AGENTS_DIR`); undefined without a home directory. */
@@ -192,6 +200,15 @@ export async function agentOf(
   agent.isWorkflow = kept?.isWorkflow ?? false
   agents.set(agentId, agent)
   return agent
+}
+
+/** A row's text as the agent reads it, without the engine's `<system-reminder>` wrapper. */
+export function rowText(content: readonly { type: string; text?: string }[]): string {
+  const text = content
+    .map(block => (block.type === 'text' ? (block.text ?? '') : ''))
+    .join('\n')
+    .trim()
+  return text.replace(/^<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>$/, '$1')
 }
 
 /** Whether a user row is something said to the agent, not text the host adds. */

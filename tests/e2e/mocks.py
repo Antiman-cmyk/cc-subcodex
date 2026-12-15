@@ -86,6 +86,18 @@ def run(command: str, escalate: str = '') -> dict:
     return {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps(args)}
 
 
+def run_for(command: str, ms: int) -> dict:
+    """Codex runs a shell command and waits at most `ms` for it; past that it goes on, the command running on."""
+    return {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps({'cmd': command, 'yield_time_ms': ms})}
+
+
+def wait_on(body: dict, ms: int) -> list[dict]:
+    """Codex's model answers again (its reasoning starts) and waits at most `ms` more on the command it left running."""
+    session = int(re.findall(r'session ID (\d+)', json.dumps(body.get('input', [])))[-1])
+    return [{'type': 'reasoning', 'summary': []},
+            {'type': 'function_call', 'name': 'write_stdin', 'arguments': json.dumps({'session_id': session, 'chars': '', 'yield_time_ms': ms})}]
+
+
 def patch(text: str) -> dict:
     """Codex edits files with its apply_patch tool (a patch in its own format)."""
     return {'type': 'custom_tool_call', 'name': 'apply_patch', 'input': text}

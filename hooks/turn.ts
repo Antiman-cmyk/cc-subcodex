@@ -24,6 +24,7 @@ function failedRun(text: string): Run {
     end: () => undefined,
     buffered: [],
     tools: new Map(),
+    background: new Map(),
     edits: new Map(),
     calls: new Map(),
     reply: async () => undefined,
@@ -320,10 +321,12 @@ function codexRun(
   if (conn.threadId !== undefined) conn.route = route
 
   const pull = run.pull
-  run.pull = async () => {
+  run.pull = async isCuttable => {
     try {
       return await pull()
     } catch (error) {
+      // A read cut short takes nothing from the server: a later pull reads on.
+      if (isCuttable === true && isAbort(error)) throw error
       conn.hasEnded = true
       if (!isAbort(error)) await fail(`The connection to Codex failed: ${error instanceof Error ? error.message : String(error)}`)
       run.end()
@@ -335,14 +338,16 @@ function codexRun(
 }
 
 /**
- * Passes a message from the agent's caller into Codex's turn in flight, and
- * keeps it in `conn.steers` until Codex answers. Returns whether there was a
- * turn to pass it to.
+ * Passes a message for the agent into Codex's turn in flight, and keeps it in
+ * `conn.steers` until Codex answers. `isFramed`: the text says who sent it;
+ * otherwise it is said to be from the agent's caller. Returns whether there
+ * was a turn to pass it to.
  */
 export async function steer(
   $: EngineInterface,
   conn: Conn,
   text: string,
+  isFramed = false,
 ): Promise<boolean> {
   const id = conn.nextId++
   if (conn.threadId === undefined || conn.turnId === undefined || conn.hasEnded) return false
@@ -357,7 +362,7 @@ export async function steer(
       input: [
         {
           type: 'text',
-          text: `A message from the agent that delegated this task, sent while you were working:\n${text}`,
+          text: isFramed ? text : `A message from the agent that delegated this task, sent while you were working:\n${text}`,
           text_elements: [],
         },
       ],
@@ -399,8 +404,8 @@ export async function startTurn(
   }
   const run = codexRun($, agent, agentId, agent.conn, cwd, said, prompt)
   const pull = run.pull
-  run.pull = async () => {
-    const ev = await pull()
+  run.pull = async isCuttable => {
+    const ev = await pull(isCuttable)
     if (ev.t === 'limits') for (const limit of ev.limits) agent.limits.set(limitKey(limit), limit)
     return ev
   }

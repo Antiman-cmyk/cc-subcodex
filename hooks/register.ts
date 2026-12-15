@@ -9,9 +9,13 @@ import {
   noteType,
   planned,
   readDirective,
+  recordOf,
+  recordPath,
   remember,
+  rowText,
   saidTo,
   settingsFor,
+  tagOf,
   typeOf,
 } from './agents'
 import { closeConn } from './app-server'
@@ -27,12 +31,13 @@ import {
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   ROW_TOKENS,
+  STILL_RUNNING_MS,
   SYNTHETIC,
   TYPE,
   codexModel,
 } from './config'
 import { editResult } from './edits'
-import { dropOutput, registerLive } from './live'
+import { dropOutput, liveOutput, registerLive } from './live'
 import { trace } from './log'
 import {
   LOCAL_MODEL,
@@ -71,6 +76,19 @@ async function lastError($: EngineInterface, agentId: string): Promise<string | 
   return Array.isArray(rows) ? rows.at(-1)?.toolResults?.find(result => result.isError)?.text : undefined
 }
 
+/**
+ * A message for an agent in its turn: kept in its record until Codex takes
+ * it, and passed into Codex's turn if one is in flight. `isFramed`: the text
+ * says who sent it.
+ */
+async function hear($: EngineInterface, agentId: string, agent: Agent, text: string, isFramed: boolean): Promise<void> {
+  const conn = agent.conn
+  agent.unsent = merged(agent.unsent, [text])
+  await remember($, agentId, agent)
+  const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, conn, text, isFramed).catch(() => false))
+  trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
+}
+
 /** Whether a call is made inside a Codex agent. */
 async function isInCodex($: EngineInterface, agentId: string | undefined): Promise<boolean> {
   return agentId !== undefined && (agents.has(agentId) || (await typeOf($, agentId)) === TYPE)
@@ -85,16 +103,19 @@ function editAnswer(agentId: string, toolUseId: string) {
   return { result: editResult(edit) as never }
 }
 
-/** The run's next event; undefined once the call is stopped, the event then kept for whoever reads next. */
+/**
+ * The run's next event; undefined once the call is stopped, or its read cut
+ * short with it, the event then kept for whoever reads next.
+ */
 async function pullUntil(run: Run, signal: AbortSignal): Promise<Ev | undefined> {
   if (signal.aborted) return undefined
-  const pulled = run.pull()
+  const pulled = run.pull(true)
   let onStop = (): void => undefined
   const stopped = new Promise<undefined>(resolve => {
     onStop = () => resolve(undefined)
     signal.addEventListener('abort', onStop, { once: true })
   })
-  const ev = await Promise.race([pulled, stopped])
+  const ev = await Promise.race([pulled.catch(() => undefined), stopped])
   signal.removeEventListener('abort', onStop)
   if (ev === undefined) void pulled.then(late => run.buffered.push(late), () => undefined)
   return ev
@@ -193,19 +214,8 @@ export const register: Register = on => {
     }
     const settings = asked ?? (await settingsFor($, e.prompt, undefined))
     const mode = e.permissionMode
-    // The task's title shows the Codex model and effort, and Fast.
-    const tag = [settings.model, settings.effort, settings.serviceTier === undefined ? undefined : 'fast']
-      .filter(part => part !== undefined)
-      .join(' · ')
-    const description =
-      tag === '' || e.workflow !== undefined ? e.description : `${e.description} · ${tag}`
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
-    const begun = await next({
-      ...e,
-      ...(description === e.description ? {} : { description }),
-      prompt: task,
-      model: codexModel(settings.model),
-    })
+    const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
     if (begun.agentId !== undefined) {
       noteType(begun.agentId, TYPE)
       const agent = newAgent(settings, mode, cwd ?? e.cwd)
@@ -216,6 +226,17 @@ export const register: Register = on => {
       await remember($, begun.agentId, agent)
     }
     return begun
+  })
+
+  // The agent's row among the background tasks shows the Codex model and
+  // effort, and Fast; a workflow's agent's does not. Its description, which
+  // the main agent reads, is as written. Drawing only reads: an agent not in
+  // memory is restored by its own turn alone.
+  on('ui.render', { component: 'AgentRow', props: { type: TYPE } }, async ($, e, next) => {
+    const path = agents.has(e.props.id) ? undefined : await recordPath($, e.props.id)
+    const agent = agents.get(e.props.id) ?? (path === undefined ? undefined : await recordOf($, path))
+    const tag = agent?.settings === undefined || agent.isWorkflow === true ? '' : tagOf(agent.settings)
+    return next(tag === '' ? e : { ...e, props: { ...e.props, label: `${e.props.label} · ${tag}` } })
   })
 
   on('turn.step', async function* ($, e, next) {
@@ -230,9 +251,13 @@ export const register: Register = on => {
       // a row's worth, or on the last row of Codex's turn all that is left.
       const take = () => takeSpent(agent.spent, ROW_TOKENS)
       const takeAll = () => takeSpent(agent.spent)
+      const unreported = () => agent.spent.reduce((sum, one) => sum + one.input, 0)
       // More is unreported than the turn's last row can take beside Codex's closing request.
-      const isDue = () =>
-        agent.spent.length > 0 && agent.spent.reduce((sum, one) => sum + one.input, 0) + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
+      const isDue = () => agent.spent.length > 0 && unreported() + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
+      // Codex's turn is over, and more is unreported than one row takes.
+      const isBehind = () => agent.spent.length > 1 && unreported() > ROW_TOKENS
+      // A row of its own that takes a row's worth of the unreported.
+      const drain = () => toolStep(e, 0, callId(e, short, 'checkpoint'), CHECKPOINT, {}, '', take())
       const mockStep = async function* (request: MockRequest) {
         mockRequests.set(agentId, request)
         try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
@@ -248,11 +273,14 @@ export const register: Register = on => {
           agent.closing = undefined
           agent.carryOn = 'late'
         }
+        // Codex's turn is over: rows of their own take what is left before its closing message is given.
+        if ((agent.closing === 'echo' || agent.closing === 'deliver') && agent.spent.length > 0) return yield* drain()
         if (agent.closing === 'echo') {
           // Codex's closing message alone, as the agent's last words: its result.
           agent.closing = undefined
-          yield { kind: 'text', index: 0, text: agent.turnReport }
-          return yield* lastStep(e, agent.turnReport, takeAll())
+          const words = agent.turnReport !== '' || agent.hasResult ? agent.turnReport : NO_REPORT
+          if (words !== '') yield { kind: 'text', index: 0, text: words }
+          return yield* lastStep(e, words, takeAll())
         }
         if (agent.closing === 'deliver') {
           agent.closing = 'delivered'
@@ -326,28 +354,33 @@ export const register: Register = on => {
       trace($, `agent ${short}: Codex turn ${agent.turns} done`)
       if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
       // The streamed work stays in this step; what follows takes the next.
-      const checkpoint = (spent = take()) =>
-        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, spent)
+      const checkpoint = () =>
+        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
       // Messages sent during the turn that Codex did not take: it goes on with them.
       if (untaken(agent).length > 0) {
         agent.carryOn = 'late'
         return yield* checkpoint()
       }
-      if (agent.outputSchema !== undefined) {
-        if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
+      if (agent.outputSchema !== undefined && !agent.hasResult) {
         if (!agent.isReminded) {
           agent.isReminded = true
           agent.carryOn = 'remind'
           return yield* checkpoint()
         }
         agent.closing = 'deliver'
-        return yield* checkpoint(takeAll())
+        return yield* checkpoint()
       }
       // A workflow's agent has no hand-back tool: its last words are its result.
-      if (agent.mode === 'auto' && !agent.isWorkflow) {
+      if (!agent.hasResult && agent.mode === 'auto' && !agent.isWorkflow) {
         agent.closing = 'deliver'
-        return yield* checkpoint(takeAll())
+        return yield* checkpoint()
       }
+      // More is left than the last row takes: rows of their own take it first.
+      if (isBehind()) {
+        agent.closing = 'echo'
+        return yield* checkpoint()
+      }
+      if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
       if (agent.turnReport === '') {
         yield { kind: 'text', index: shown.block, text: NO_REPORT }
         return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
@@ -441,21 +474,26 @@ export const register: Register = on => {
     return { result: images.length === 0 ? text : `${text}\n[${images.length === 1 ? 'An image' : `${images.length} images`} went to Codex with this result]` }
   })
 
-  // A message to an agent during its turn: kept in its record until Codex
-  // takes it, and passed into Codex's turn if one is in flight.
+  // A message to an agent during its turn, from its caller or another agent.
   on('session.receive', async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
-    if (
-      e.agentId !== undefined &&
-      agent?.turnId !== undefined &&
-      e.origin.kind !== 'task-notification' &&
-      e.text.trim() !== ''
-    ) {
-      const conn = agent.conn
-      agent.unsent = merged(agent.unsent, [e.text])
-      await remember($, e.agentId, agent)
-      const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, conn, e.text).catch(() => false))
-      trace($, `a message for agent ${e.agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
+    if (e.agentId !== undefined && agent?.turnId !== undefined && e.text.trim() !== '') {
+      agent.received.push(e.text)
+      if (e.origin.kind !== 'task-notification') await hear($, e.agentId, agent, e.text, false)
+    }
+    return next(e)
+  })
+
+  // Every message to an agent during its turn also comes as a row of its
+  // transcript; one `session.receive` did not bring (the person's own) is
+  // passed on as the row frames it, naming who sent it.
+  on('session.append', { message: { name: 'queued_command' } }, async ($, e, next) => {
+    const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
+    if (e.agentId !== undefined && agent?.turnId !== undefined) {
+      const text = rowText(e.message.content)
+      const at = agent.received.findIndex(one => text.includes(one))
+      if (at >= 0) agent.received.splice(at, 1)
+      else if (text !== '') await hear($, e.agentId, agent, text, true)
     }
     return next(e)
   })
@@ -506,6 +544,7 @@ export const register: Register = on => {
       agent.closing = undefined
       agent.carryOn = undefined
       agent.turnId = undefined
+      agent.received = []
       trace(
         $,
         `agent ${String(e.agentId).slice(-6)}: turn over (${e.reason})${isMidTurn ? ', Codex interrupted' : ''}`,
@@ -545,12 +584,20 @@ export const register: Register = on => {
 }
 
 /**
+ * Whether an event comes from a new response of Codex's model (its reasoning,
+ * or its own message, which has an item id): Codex no longer waits on the tool
+ * calls before it.
+ */
+const isResponse = (ev: Ev): boolean =>
+  ev.t === 'responding' || ev.t === 'thinking' || (ev.t === 'text' && ev.isAside !== true && ev.id !== undefined)
+
+/**
  * The answer to a command row: the output of the command Codex ran, never a
  * run of the tool; undefined for a call outside a Codex agent.
  */
-async function commandAnswer(
+export async function commandAnswer(
   $: EngineInterface,
-  e: { agentId?: string; tool_use_id: string },
+  e: { agentId?: string; tool_use_id: string; command?: unknown },
   signal: AbortSignal,
 ): Promise<{ deny: string } | { result: { stdout: string; stderr: string; interrupted: boolean } } | undefined> {
   if (!(await isInCodex($, e.agentId))) return undefined
@@ -579,20 +626,45 @@ async function commandAnswer(
   const at = run.buffered.findIndex(ev => ev.t === 'cmd_done' && ev.id === itemId)
   const kept = at < 0 ? undefined : run.buffered.splice(at, 1)[0]
   if (kept?.t === 'cmd_done') return ended(outputOf(kept))
-  for (;;) {
-    const ev = await pullUntil(run, signal)
-    // The agent was stopped: its turn's end closes Codex.
-    if (ev === undefined) return ended({ result: { stdout: '', stderr: 'Stopped.', interrupted: true } })
-    if (ev.t === 'cmd_done' && ev.id === itemId) return ended(outputOf(ev))
-    run.buffered.push(ev)
-    if (ev.t === 'done') {
-      return ended({
-        result: {
-          stdout: '',
-          stderr: 'Codex ended before this command reported its output.',
-          interrupted: true,
-        },
-      })
+  // A command still running once Codex goes on with other work, or after STILL_RUNNING_MS, is
+  // answered as running, with its output so far; Codex keeps it running, and its end is a row of its own.
+  const running = async (note: string) => {
+    run.background.set(itemId, String(e.command ?? ''))
+    const output = await liveOutput($, e.tool_use_id).catch(() => '')
+    return ended({ result: { stdout: output, stderr: `Still running${note}. A later row shows how it ended.`, interrupted: false } })
+  }
+  const waiting = new AbortController()
+  let isLong = false
+  const stop = (): void => waiting.abort()
+  if (signal.aborted) stop()
+  signal.addEventListener('abort', stop, { once: true })
+  const timer = $.clock.after(STILL_RUNNING_MS, () => {
+    isLong = true
+    stop()
+  })
+  try {
+    for (;;) {
+      const ev = await pullUntil(run, waiting.signal)
+      if (ev === undefined && isLong && !signal.aborted) {
+        return running(` after ${STILL_RUNNING_MS / 60_000} minutes; Codex goes on with it`)
+      }
+      // The agent was stopped: its turn's end closes Codex.
+      if (ev === undefined) return ended({ result: { stdout: '', stderr: 'Stopped.', interrupted: true } })
+      if (ev.t === 'cmd_done' && ev.id === itemId) return ended(outputOf(ev))
+      run.buffered.push(ev)
+      if (ev.t === 'done') {
+        return ended({
+          result: {
+            stdout: '',
+            stderr: 'Codex ended before this command reported its output.',
+            interrupted: true,
+          },
+        })
+      }
+      if (isResponse(ev)) return running(': Codex went on with other work while it runs')
     }
+  } finally {
+    timer.cancel()
+    signal.removeEventListener('abort', stop)
   }
 }

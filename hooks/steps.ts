@@ -1,6 +1,6 @@
 import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL } from './config'
+import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER } from './config'
 import { editCall } from './edits'
 import type { Ev, Run, Tokens } from './types'
 
@@ -166,6 +166,16 @@ export async function* mirror(
       run.tools.set(id, ev.id)
       return yield* toolStep(e, block, id, commandTool, input, answer, take())
     }
+    if (ev.t === 'cmd_done' && run.background.has(ev.id)) {
+      // A command whose row ended while it ran: its end is a row of its own, answered with this end.
+      if (open !== undefined) block++
+      const id = callId(e, short, `${ev.id}_end`)
+      const input = { command: run.background.get(ev.id) ?? '', description: ENDED_LATER }
+      run.background.delete(ev.id)
+      run.tools.set(id, ev.id)
+      run.buffered.unshift(ev)
+      return yield* toolStep(e, block, id, commandTool, input, answer, take())
+    }
     if (ev.t === 'edit') {
       if (open !== undefined) block++
       const id = callId(e, short, ev.id)
@@ -183,6 +193,6 @@ export async function* mirror(
     if (ev.t === 'done') {
       return { ended: true, block: open === undefined ? block : block + 1, answer, own: said.closing !== '' ? said.closing : said.last }
     }
-    // Anything else (an unawaited command end, a count) draws nothing.
+    // Anything else (an unawaited command end, a count, a response's start) draws nothing.
   }
 }

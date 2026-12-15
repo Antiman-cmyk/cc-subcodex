@@ -25,6 +25,7 @@ export function newRun(
   const run: Run = {
     buffered: [],
     tools: new Map(),
+    background: new Map(),
     edits: new Map(),
     calls: new Map(),
     said: { closing: '', last: '', lastOwn: undefined, lastText: undefined },
@@ -46,6 +47,7 @@ export function newRun(
         for (const toolUseId of rows) await addOutput($, toolUseId, text).catch(() => undefined)
         return
       }
+      if (ev.t === 'cmd_done') early.delete(ev.id)
       if (ev.t === 'text' && ev.once !== undefined) {
         if (conn.shownOnce.has(ev.once)) return
         conn.shownOnce.add(ev.once)
