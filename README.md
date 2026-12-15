@@ -38,8 +38,8 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 
 - **Effort**: the Agent tool's `effort` parameter (low / medium / high / xhigh / max).
 - **Model**: make the first line of the prompt `@codex model=<Codex model id>`. The line is not passed to Codex. It also accepts `effort=<level>`, including `ultra`.
-- **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The task title shows the model and effort in use.
-- **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the task title then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
+- **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The agent's row among the background tasks shows the model and effort in use; its description, which the main agent reads, is as Claude wrote it.
+- **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the agent's row then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
 - **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces: the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
 - **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
 - **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
@@ -124,7 +124,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 | Thinking | Shown live, not kept in the transcript |
 | Live command output | The latest lines, under the running row; the whole output when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
-| The desktop app's Model field | The agent runs on `<model>-subcodex`, the Codex model so named; the model and effort are also in the task title |
+| The desktop app's Model field | The agent runs on `<model>-subcodex`, the Codex model so named; the model and effort are also on the agent's row among the background tasks |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
 | Codex usage accounting | Not available for native subagents |
 

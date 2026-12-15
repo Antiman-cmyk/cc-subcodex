@@ -353,4 +353,10 @@ def background_auto(c: Case):
     s = claude(c, main, PLAIN, mode='auto')
     c.check(any(call['name'] == 'Agent' and call['input'].get('run_in_background') is True for call in s.main), 'the native agent ran in the background')
     c.check('hello-from-worker' in s.result, 'the completed report reached the main session')
+    # The main session's transcript, and what its model was sent.
+    kept = ''.join(json.dumps(json.loads(line), ensure_ascii=False)
+                   for path in glob.glob(f'{s.home}/.claude/projects/*/{s.id}.jsonl') for line in open(path, encoding='utf-8') if line.strip())
+    asked = json.dumps([one['body'] for one in s.mocks.asked('anthropic')], ensure_ascii=False)
+    c.check('Agent \\"A test task\\"' in kept, 'the notification names the agent by its description as written')
+    c.check(f'{CODEX} · low' not in kept + asked, 'the Codex model and effort are not in what the main session reads')
     no_claude_spend(c, s)

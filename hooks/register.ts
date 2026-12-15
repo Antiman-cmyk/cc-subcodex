@@ -13,6 +13,7 @@ import {
   rowText,
   saidTo,
   settingsFor,
+  tagOf,
   typeOf,
 } from './agents'
 import { closeConn } from './app-server'
@@ -211,19 +212,8 @@ export const register: Register = on => {
     }
     const settings = asked ?? (await settingsFor($, e.prompt, undefined))
     const mode = e.permissionMode
-    // The task's title shows the Codex model and effort, and Fast.
-    const tag = [settings.model, settings.effort, settings.serviceTier === undefined ? undefined : 'fast']
-      .filter(part => part !== undefined)
-      .join(' · ')
-    const description =
-      tag === '' || e.workflow !== undefined ? e.description : `${e.description} · ${tag}`
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
-    const begun = await next({
-      ...e,
-      ...(description === e.description ? {} : { description }),
-      prompt: task,
-      model: codexModel(settings.model),
-    })
+    const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
     if (begun.agentId !== undefined) {
       noteType(begun.agentId, TYPE)
       const agent = newAgent(settings, mode, cwd ?? e.cwd)
@@ -234,6 +224,16 @@ export const register: Register = on => {
       await remember($, begun.agentId, agent)
     }
     return begun
+  })
+
+  // The agent's row among the background tasks shows the Codex model and
+  // effort, and Fast; a workflow's agent's does not. Its description, which
+  // the main agent reads, is as written.
+  on('ui.render', { component: 'AgentRow', props: { type: TYPE } }, async ($, e, next) => {
+    noteType(e.props.id, TYPE)
+    const agent = await agentOf($, e.props.id)
+    const tag = agent === undefined || agent.isWorkflow ? '' : tagOf(agent.settings)
+    return next(tag === '' ? e : { ...e, props: { ...e.props, label: `${e.props.label} · ${tag}` } })
   })
 
   on('turn.step', async function* ($, e, next) {

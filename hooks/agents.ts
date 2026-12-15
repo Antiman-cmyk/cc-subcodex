@@ -111,6 +111,13 @@ export async function settingsFor(
   }
 }
 
+/** The Codex model and effort, and Fast, as an agent's row shows them. */
+export function tagOf(settings: Settings): string {
+  return [settings.model, settings.effort, settings.serviceTier === undefined ? undefined : 'fast']
+    .filter(part => part !== undefined)
+    .join(' · ')
+}
+
 /** The file of an agent's record (`AGENTS_DIR`); undefined without a home directory. */
 export async function recordPath($: EngineInterface, agentId: string): Promise<string | undefined> {
   const { home } = await findCodex($)
