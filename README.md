@@ -81,7 +81,7 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 ## Capabilities given to Codex
 
 - **Skills**: Claude's skill folders: the person's, the session project's, those of plugins installed for the person or for this project that the settings (`enabledPlugins`) do not turn off, and those of plugin folders named in `CLAUDE_CODE_PLUGIN_DIRS`.
-- **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, with no permission prompt; a tool a deny rule takes from the session is not offered. No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
+- **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, with no permission prompt; a tool a deny rule takes from the session is not offered, and a call that a deny rule covers, such as one on a tool's argument (`mcp__server__tool(field:value*)`), is refused. No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
 - **Messages**: `message_parent`, to message the caller while Codex works.
 - **Project instructions**: the instruction files Claude Code loaded for the session (`CLAUDE.md`, `CLAUDE.local.md`, rules and their imports, the auto memory index `MEMORY.md`), as additional instructions.
 - **Working directory**: the one the `@codex` line names (`cwd=`), else the agent's own: its worktree when isolated in one. It changes where Codex works and what its sandbox lets it write, not its context: the skills, the project instructions and the project settings that turn plugins on or off are the session's project's, as for Claude's own subagents in a worktree.
@@ -206,7 +206,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the `@codex` line's `cwd` |
 | `cases/messages.py` | Messages between Codex and its caller, each way |
 | `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
-| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, large pictures, a deny rule |
+| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, a picture, large pictures, a deny rule, one on an argument |
 | `cases/upkeep.py` | `/subcodex` and its cleaning, pid files of servers no longer running, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, Codex's reviewer |
 

@@ -1,6 +1,7 @@
 """Codex calling a tool the Claude session has connected (the tests' fixture tools): run directly,
-refused by a deny rule, and pictures passed on, large ones too."""
+refused by a deny rule (one on its argument too), and pictures passed on, large ones too."""
 import base64
+import json
 import random
 import struct
 import zlib
@@ -58,6 +59,13 @@ def bridge_auto(c: Case):
 def bridge_denied_by_rule(c: Case):
     s, stamp = _bridge(c, extra=('--disallowedTools', STAMP))
     c.check(not _ran(s, stamp), "a deny rule of the person's still refuses the tool: it did not run")
+    c.check(stamp not in s.report(), 'and Codex has no result of it')
+
+
+@case
+def bridge_denied_by_argument_rule(c: Case):
+    s, stamp = _bridge(c, extra=('--settings', json.dumps({'permissions': {'deny': [f'{STAMP}(word:W*)']}})))
+    c.check(not _ran(s, stamp), "a deny rule of the person's on the tool's argument refuses the call it covers: it did not run")
     c.check(stamp not in s.report(), 'and Codex has no result of it')
 
 

@@ -7,8 +7,8 @@ import { PLUGIN, TOOL_RESULT_CHARS } from './config'
 // that Codex's own tool search loads, one namespace per connection; and a
 // message to the agent's caller. Calls run on Claude's side as Codex asks, with
 // no permission prompt; a tool a deny rule takes from the session is not
-// offered. No input schemas are available, so Codex takes the arguments from
-// each tool's description.
+// offered, and a call a deny rule covers is refused. No input schemas are
+// available, so Codex takes the arguments from each tool's description.
 
 /** The tool, and the row name, of a message to the caller. */
 export const MESSAGE = 'message_parent'
@@ -134,7 +134,11 @@ export async function runForCodex(
     text = `${name} is not offered to Codex: it is given what the Claude session has connected (MCP servers, connectors, plugins' tools), and has its own tools for the rest.`
   } else {
     try {
-      const ran = await $.tool.call({ ...own(args), tool: name } as never)
+      // A call a deny rule of the session's settings covers is refused, not run.
+      const checked = await $.tool.check({ tool: name, input: own(args) })
+      const ran = checked.decision === 'deny' && checked.rule !== undefined
+        ? { deny: checked.reason ?? `the rule ${checked.rule}` }
+        : await $.tool.call({ ...own(args), tool: name } as never)
       if (ran.deny !== undefined) {
         text = `The Claude session did not allow this call: ${ran.deny}`
       } else {
