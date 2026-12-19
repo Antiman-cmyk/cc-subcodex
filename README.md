@@ -135,6 +135,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 - The tasks Codex passes to its own sub-agents are encrypted; the transcript shows each sub-agent's name, model and effort, not its task.
 - The tokens of Codex's automatic reviewer are not reported: the server does not say them.
 - Codex still reads `~/.agents/skills`.
+- Where managed settings define hooks, Claude Code gives a mod's `http.fetch` hook none of its model requests, so the mod cannot answer its agents' requests locally: in auto mode and in workflows, a Codex agent's native steps send its conversation to the API under the model name `subcodex-local`, and the agent does not end with Codex's result.
 - Tested on macOS and on Windows 11.
 
 ## Development
