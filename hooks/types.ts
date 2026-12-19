@@ -170,9 +170,12 @@ export type Agent = {
   /**
    * Why the next step starts another Codex turn in the same agent turn:
    * messages sent as the last one ended, which Codex has not taken in
-   * (`late`), or a reminder to submit the workflow result (`remind`).
+   * (`late`), a reminder to submit the workflow result (`remind`), or a
+   * SubagentStop hook that kept the agent from ending (`hook`, `hookOutput`).
    */
-  carryOn: 'late' | 'remind' | undefined
+  carryOn: 'late' | 'remind' | 'hook' | undefined
+  /** The output of the SubagentStop hook that last kept the agent from ending. */
+  hookOutput: string
   /** The agent turn (`turnId`) the mod last worked in. */
   turnId: string | undefined
   /** True once Codex has been reminded, in this agent turn, to submit the workflow result. */
@@ -219,6 +222,8 @@ export type Relay = {
   input: Record<string, unknown>
   answer: (isLetThrough: boolean, why: string) => Record<string, unknown>
   isWritten: boolean
+  /** The output of a SubagentStop hook that kept the agent from ending as the tool ran: the call was not let through. */
+  hookOutput?: string
 }
 
 /** Where Codex is, and what its own setup says. */
