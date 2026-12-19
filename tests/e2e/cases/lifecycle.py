@@ -166,8 +166,7 @@ def killed_then_continue(c: Case):
     c.plain()
     word = f'LYNX-{random.randrange(1000, 9999)}'
     seconds = 7000 + random.randrange(1000)
-    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True),
-            call('Bash', command='sleep 120', timeout=150000)]
+    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True)]
     seen = Watch(f'sleep {seconds}')
     first = claude(c, main, [[run(f'sleep {seconds}')]], mode='auto', **_kill(20, seen))
     seen.stop()

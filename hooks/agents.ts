@@ -54,6 +54,7 @@ export const newAgent = (
   run: undefined,
   closing: undefined,
   carryOn: undefined,
+  hookOutput: '',
   turnId: undefined,
   isReminded: false,
   hasResult: false,

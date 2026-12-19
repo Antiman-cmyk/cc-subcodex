@@ -1,13 +1,14 @@
-"""The engine side of the mod: results and hand-backs, edits, questions and answers, Codex's own sub-agents,
-long runs, workflows, background agents."""
+"""The engine side of the mod: results and hand-backs, edits, questions and answers, a SubagentStop hook that keeps
+the agent from ending, Codex's own sub-agents, long runs, workflows, background agents."""
 import glob
 import json
 import os
 import re
+import shutil
 
 from .. import host
 from ..harness import CODEX, COMMAND_ROW, Case, case, claude, codex_task, no_claude_spend, reported
-from ..mocks import LINES, agent_id, answer, call, latest, note, patch, run, say, sh, use
+from ..mocks import LINES, agent_id, answer, call, latest, note, outputs, patch, run, say, sh, use
 
 # Codex's command: it adds a line to ran.txt each time it runs.
 ONCE = sh('echo ran >> ran.txt; echo hello-from-worker', "Add-Content ran.txt ran; 'hello-from-worker'")
@@ -126,6 +127,65 @@ def ask_auto(c: Case):
     c.check('Which is intended' in str(backs[0]['input']) if backs else False, 'the first hand-back carries the question')
     c.check('Done as decided' in s.result, 'the resumed result reaches the main session')
     no_claude_spend(c, s)
+
+
+HOOK_SAYS = 'Also count the words of notes.txt.'
+WORDS = sh('wc -w notes.txt', '(Get-Content notes.txt | Measure-Object -Word).Words')
+COUNTED = [[run(LINES)], answer('notes.txt has 3 lines.'), [run(WORDS)], answer('notes.txt has 3 lines and 3 words.')]
+
+
+def _blocking_hook(c: Case) -> str:
+    """Puts a SubagentStop hook in the person's settings that keeps an agent from ending once, saying HOOK_SAYS;
+    returns the file where each run of it records what it was given."""
+    os.makedirs(f'{c.home}/.claude', exist_ok=True)
+    script, kept, mark = (os.path.join(c.home, name).replace('\\', '/') for name in ('stop_hook.py', 'stop-hook.jsonl', 'stop-hook-blocked'))
+    open(script, 'w').write(
+        'import json, sys\n'
+        f'open({kept!r}, "a", encoding="utf-8").write(json.dumps(json.load(sys.stdin)) + "\\n")\n'
+        'try:\n'
+        f'    open({mark!r}, "x").close()\n'
+        'except FileExistsError:\n'
+        '    sys.exit(0)\n'
+        f'print(json.dumps({{"decision": "block", "reason": {HOOK_SAYS!r}}}))\n')
+    hook = {'type': 'command', 'command': f'{"python" if shutil.which("python") else "python3"} "{script}"'}
+    json.dump({'hooks': {'SubagentStop': [{'hooks': [hook]}]}}, open(f'{c.home}/.claude/settings.json', 'w'))
+    return kept
+
+
+def _hook_runs(kept: str) -> list:
+    """The agent's last message as each run of the hook was given it."""
+    return [json.loads(line).get('last_assistant_message') for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
+
+
+def _stop_hook(c: Case, mode: str):
+    c.plain()
+    kept = _blocking_hook(c)
+    s = claude(c, [codex_task('Count the lines of notes.txt.')], COUNTED, mode=mode)
+    runs = _hook_runs(kept)
+    c.check(runs == ['notes.txt has 3 lines.', 'notes.txt has 3 lines and 3 words.'],
+            f"the hook ran as each Codex turn ended, given its closing message ({runs})")
+    asked = [str(r['body'].get('input')) for r in s.mocks.asked('openai')]
+    given = [text for text in asked if HOOK_SAYS in text]
+    c.check(given and 'SubagentStop hook' in given[0] and 'Messages from the agent that delegated' not in given[0],
+            "Codex was given the hook's output as the hook's, not as its caller's message")
+    c.check(s.traced('Codex turn 2 (hook)'), "the hook's output started a second Codex turn in the same agent turn")
+    c.check(s.report() == 'notes.txt has 3 lines and 3 words.', f"the result is Codex's closing message after the hook (got {s.report()!r})")
+    c.check('could not be handed back' not in s.log and 'nothing more to say' not in s.log, 'the agent did not end with an error')
+    no_claude_spend(c, s)
+    return s
+
+
+@case
+def stop_hook_default(c: Case):
+    _stop_hook(c, 'default')
+
+
+@case
+def stop_hook_auto(c: Case):
+    s = _stop_hook(c, 'auto')
+    backs = s.calls('SubagentHandback')
+    c.check(len(backs) == 2 and '"success":false' in backs[0]['text'] and '"success":true' in backs[1]['text'],
+            "the first hand-back was held back by the hook; the second, after Codex's next turn, was delivered")
 
 
 YEAR = sh('date +%Y', 'Get-Date -Format yyyy')
@@ -332,6 +392,38 @@ def workflow_default(c: Case):
 @case
 def workflow_auto(c: Case):
     _workflow(c, 'auto')
+
+
+HOOKED = [[run('echo hello-from-worker')], [use('workflow_result', printed='first')], [use('workflow_result', printed='second')],
+          answer('Submitted.')]
+
+
+def _workflow_stop_hook(c: Case, mode: str):
+    c.plain()
+    kept = _blocking_hook(c)
+    main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
+    s = claude(c, main, HOOKED, mode=mode, extra=() if mode == 'auto' else ('--allowedTools', 'Workflow'))
+    forms = s.calls('StructuredOutput')
+    c.check([str(form['input'].get('printed')) for form in forms] == ['first', 'second'] and 'SubagentStop hook' in forms[0]['text']
+            and 'SubagentStop hook' not in forms[1]['text'], 'the first workflow result was held back by the hook, the second taken')
+    runs = _hook_runs(kept)
+    c.check(runs[:1] == [json.dumps({'printed': 'first'}, separators=(',', ':'))], f'the hook was given the first result ({runs[:1]})')
+    told = [out for one in s.mocks.asked('openai') for out in outputs(one['body']) if HOOK_SAYS in out]
+    c.check(told and 'SubagentStop hook' in told[0] and 'accepted' not in told[0],
+            "Codex was given the hook's output as the answer to its first submission, not that it was accepted")
+    returned = re.search(r'<result>(.*?)</result>', s.result, re.S)
+    c.check(returned and re.search(r'"printed":\s*"second"', returned.group(1)), f'the workflow returned the result submitted after the hook ({returned and returned.group(1)!r})')
+    no_claude_spend(c, s)
+
+
+@case
+def workflow_stop_hook_default(c: Case):
+    _workflow_stop_hook(c, 'default')
+
+
+@case
+def workflow_stop_hook_auto(c: Case):
+    _workflow_stop_hook(c, 'auto')
 
 
 @case
