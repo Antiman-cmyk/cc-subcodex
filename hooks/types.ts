@@ -232,9 +232,10 @@ export type Codex = {
   bin: string
   /** The person's home directory. */
   home: string
-  /** The model and effort their Codex config sets, and the models it lists. */
+  /** The model and effort their Codex config sets, the models it lists, and those of them that offer persistent effort. */
   defaults: Settings
   models: string[]
+  persistentModels: string[]
   /** Whether their Codex config says when Codex asks before it acts. */
   hasApprovalPolicy: boolean
   /** Whether the program the mod runs its own work in could not start (`HOST_MISSING`). */

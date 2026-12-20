@@ -131,7 +131,7 @@ export const register: Register = on => {
   let commandRow: 'Bash' | 'PowerShell' = 'Bash'
   on('session.start', async ($, e, next) => {
     await learnSystem($)
-    const { defaults, models } = await findCodex($)
+    const { defaults, models, persistentModels } = await findCodex($)
     const model = defaults.model ?? 'its own default model'
     const effort = defaults.effort ?? 'its own default effort'
     commandRow = await commandTool($)
@@ -170,6 +170,11 @@ export const register: Register = on => {
         'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks; ' +
         "`fast`, for Codex's Fast mode, which answers faster and for most models uses more of the usage limits: add it only when the user asks for it; " +
         "and `cwd=<absolute path>`: the task's project directory, such as a git worktree, when it is not this session's; Codex works there instead. Quote a path with spaces. " +
+        (persistentModels.length > 0
+          ? `\`effort=persistent\`, on ${persistentModels.join(', ')}, has Codex work through one large task on its own, thoroughly and for a long time, hours if it needs. ` +
+            'Do not dispatch such a task at once: first agree with the user on the overall goal, what Codex is to deliver, and the criteria the delivery must meet; ' +
+            'then give Codex the whole task, with all three in the prompt. '
+          : '') +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
       // Command, Edit and Write rows mirror Codex's commands and edits; any other call of them is refused.

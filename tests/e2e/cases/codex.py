@@ -259,3 +259,26 @@ def fast_default(c: Case):
     tiers = [(r['body'].get('service_tier'), 'x-openai-subagent' in {k.lower() for k in r['headers']}) for r in requests]
     c.check(any(sub for _, sub in tiers) and all(tier == 'priority' for tier, _ in tiers),
             f"Codex's requests, its sub-agent's too, ask for the Fast tier ({tiers})")
+
+
+@case
+def persistent_effort(c: Case):
+    c.plain()
+    # The person's Codex model cache: a listed model that offers persistent effort, one that does not, a hidden one that does.
+    levels = lambda *names: [{'effort': name, 'description': ''} for name in names]
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    json.dump({'models': [{'slug': 'gpt-long', 'visibility': 'list', 'supported_reasoning_levels': levels('low', 'persistent')},
+                          {'slug': CODEX, 'visibility': 'list', 'supported_reasoning_levels': levels('low', 'ultra')},
+                          {'slug': 'gpt-hidden', 'visibility': 'hide', 'supported_reasoning_levels': levels('low', 'persistent')}]},
+              open(f'{c.home}/.codex/models_cache.json', 'w'))
+    s = claude(c, [codex_task('Report that you are done.', head=f'@codex model={CODEX} effort=persistent')], [answer('Done.')])
+    # The agent types are listed in the main session's first request, one line each.
+    listed = re.search(r'- subcodex:codex: (.*?)\\n', json.dumps(s.mocks.asked('anthropic')[0]['body']))
+    told = listed.group(1) if listed else ''
+    c.check('`effort=persistent`, on gpt-long,' in told and 'gpt-hidden' not in told,
+            "the agent's description names persistent effort on the listed models that offer it")
+    c.check('the overall goal, what Codex is to deliver, and the criteria' in told,
+            "it tells Claude to agree on the goal, the delivery and its criteria before such a task")
+    threads = codex_threads(c)
+    c.check(threads and all(t['effort'] == 'persistent' for t in threads), f"Codex ran at persistent effort ({[t['effort'] for t in threads]})")
+

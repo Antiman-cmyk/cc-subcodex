@@ -14,6 +14,7 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
   const home = await homeOf($)
   let settings = defaultsOf('')
   const models: string[] = []
+  const persistentModels: string[] = []
   let isHostMissing = false
   try {
     // Where `codex` is (`find`): the last line, as a login shell may print first.
@@ -25,18 +26,19 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
     const path = asked?.stdout.trim().split('\n').pop()?.trim() ?? ''
     if (isAbsolute(path)) bin = path
     settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`))
-    // The models Codex lists, from its cache.
+    // The models Codex lists, from its cache, and those of them that offer persistent effort.
     const cache = JSON.parse(
       await $.fs.read(`${home}/${OWN_CODEX_HOME}/models_cache.json`),
-    ) as { models?: { slug?: string; visibility?: string }[] }
+    ) as { models?: { slug?: string; visibility?: string; supported_reasoning_levels?: { effort?: string }[] }[] }
     for (const model of cache.models ?? []) {
       if (model.visibility === 'list' && typeof model.slug === 'string') {
         models.push(model.slug)
+        if (model.supported_reasoning_levels?.some(level => level.effort === 'persistent') === true) persistentModels.push(model.slug)
       }
     }
   } catch {
   }
-  found = { bin, home, ...settings, models, isHostMissing }
+  found = { bin, home, ...settings, models, persistentModels, isHostMissing }
   return found
 }
 
