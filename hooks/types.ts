@@ -19,8 +19,9 @@ export type Ev =
   // A piece of a running command's output.
   | { t: 'cmd_output'; id: string; text: string }
   // Codex asks something of the Claude session: a tool it has connected, or
-  // a message to the agent's caller. `rpc` is the request to answer.
-  | { t: 'ctool'; rpc: number | string; name: string; args: Record<string, unknown> }
+  // a message to the agent's caller. `rpc` is the request to answer; a message
+  // Codex sent without a request has none.
+  | { t: 'ctool'; rpc?: number | string; name: string; args: Record<string, unknown> }
   // Codex compacted its own context, which had reached so many tokens.
   | { t: 'compacted'; tokens?: number }
   // Codex's model began a response (its reasoning started): Codex is no
@@ -66,8 +67,8 @@ export type Run = {
   edits: Map<string, Extract<Ev, { t: 'edit' }>>
   /** tool_use_id of a row made for something Codex asked of the session -> what it asked. */
   calls: Map<string, Extract<Ev, { t: 'ctool' }>>
-  /** Answers something Codex asked (`rpc`). */
-  reply: (rpc: number | string, result: Record<string, unknown>) => Promise<void>
+  /** Answers something Codex asked (`rpc`); nothing where it asked nothing. */
+  reply: (rpc: number | string | undefined, result: Record<string, unknown>) => Promise<void>
   /**
    * What the thread has said so far, across the turn's steps: its final
    * answer (`closing`), and its latest message (`last`, with `lastOwn` the
@@ -217,7 +218,7 @@ export type Agent = {
 
 /** A pending message or workflow result, submitted to its native tool once. */
 export type Relay = {
-  rpc: number | string
+  rpc: number | string | undefined
   tool: 'SendMessage' | 'StructuredOutput'
   input: Record<string, unknown>
   answer: (isLetThrough: boolean, why: string) => Record<string, unknown>

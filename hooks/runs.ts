@@ -29,7 +29,7 @@ export function newRun(
     edits: new Map(),
     calls: new Map(),
     said: { closing: '', last: '', lastOwn: undefined, lastText: undefined },
-    reply: (rpc, result) => send($, conn, { id: rpc, result }),
+    reply: async (rpc, result) => (rpc === undefined ? undefined : send($, conn, { id: rpc, result })),
     isOver: () => isOver,
     end: () => {
       isOver = true

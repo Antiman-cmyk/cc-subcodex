@@ -1,3 +1,4 @@
+import { MESSAGE } from './bridge'
 import { isEditable } from './edits'
 import type { Ev, Limit, Rpc, Tokens } from './types'
 
@@ -14,7 +15,9 @@ export type Item = {
   type?: string
   text?: string
   // Whether a message is said along the way or is the final answer: `agentMessage`.
+  // `delivery` is `async` for one Codex sent while it works (a message, a question it does not wait on).
   phase?: string | null
+  delivery?: string | null
   command?: string
   commandActions?: CommandAction[] | null
   aggregatedOutput?: string | null
@@ -95,7 +98,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
   const { streamed, closing } = seen
 
   if (message.method === 'item/started' && item?.type === 'agentMessage') {
-    if (item.phase === 'final_answer' && item.id !== undefined) closing.add(item.id)
+    if (item.phase === 'final_answer' && item.delivery !== 'async' && item.id !== undefined) closing.add(item.id)
     return []
   }
   if (message.method === 'item/agentMessage/delta') {
@@ -124,6 +127,10 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
           exitCode: item.exitCode ?? null,
         },
       ]
+    }
+    // A message Codex sent while it works goes to the agent's caller.
+    if (item.type === 'agentMessage' && item.delivery === 'async') {
+      return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
     }
     if (item.type === 'agentMessage') {
       return streamed.has(item.id ?? '')

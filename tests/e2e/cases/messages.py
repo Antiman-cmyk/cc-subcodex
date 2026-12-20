@@ -109,3 +109,19 @@ def message_auto_denied(c: Case):
     c.check('DELIVERY-DENIED' in s.report(), 'the native deny is returned to Codex, which can finish normally')
     c.check(not [call for call in s.calls('SendMessage') if call['error'] is False], 'no denied message was delivered')
     no_claude_spend(c, s)
+
+
+@case
+def message_async(c: Case):
+    c.plain()
+    told, asked = 'Heads up: the API is down, I am working around it.', 'Should I also cover the CLI?'
+    # A message and a question Codex sends with its own tools while it works, then its final answer.
+    codex = [[use('send_message_to_user_async', namespace='functions', message=told)],
+             [use('request_user_input_async', namespace='functions', questions=[{'title': asked, 'options': ['Yes', 'No']}])],
+             answer('All done.')]
+    s = claude(c, [codex_task('Do the work.', head='@codex model=gpt-6.3-astra')], codex)
+    sends = [str(call['input'].get('message')) for call in s.calls('SendMessage') if not call['error']]
+    c.check(len(sends) == 2 and told in sends[0] and asked in sends[1], f'both went to the caller, in order, as messages ({sends})')
+    heard = json.dumps([r['body'].get('messages', []) for r in s.mocks.asked('anthropic')])
+    c.check(told in heard and asked in heard, 'the main session received both')
+    c.check(s.report() == 'All done.', f"the agent's result is Codex's final answer alone ({s.report()!r})")

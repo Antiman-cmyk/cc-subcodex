@@ -29,6 +29,15 @@ describe("Codex's messages", () => {
       { t: 'text', text: 'Whole', id: 'm9' },
     ])
   })
+
+  test('a message Codex sends while it works goes to the caller, not into its final answer', () => {
+    const seen = newSeen()
+    // As Codex 0.179 sends a question it does not wait on (request_user_input_async).
+    const item = { type: 'agentMessage', id: 'call_5', text: 'Cover the CLI too?\n- Yes\n- No', phase: 'final_answer', delivery: 'async' }
+    expect(fromThread({ method: 'item/started', params: { item } }, seen)).toEqual([])
+    expect(fromThread(completed(item), seen)).toEqual([{ t: 'ctool', name: 'message_parent', args: { message: 'Cover the CLI too?\n- Yes\n- No' } }])
+    expect(seen.closing.size).toBe(0)
+  })
 })
 
 describe("Codex's commands and edits", () => {
