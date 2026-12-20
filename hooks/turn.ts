@@ -78,16 +78,6 @@ async function addedDirs($: EngineInterface): Promise<string[]> {
   return rules?.directories.map(dir => dir.path) ?? []
 }
 
-/** Item kinds that get no line of their own (shown otherwise, or not at all). */
-const SILENT = [
-  'userMessage',
-  'hookPrompt',
-  'reasoning',
-  'agentMessage',
-  'collabAgentToolCall',
-  'dynamicToolCall',
-]
-
 /**
  * The prompt for Codex where it lacks earlier messages: those it has not taken
  * in yet, or (`isLost`) all of them, its thread being gone. Oldest first.
@@ -177,9 +167,6 @@ function codexRun(
         conn.warned.add(limitKey(limit))
         await run.push({ t: 'text', text: `[Codex usage limit nearly used up: ${limitText(limit)}]`, isAside: true })
       }
-    }
-    if (message.method === 'item/completed' && events.length === 0 && !SILENT.includes(item?.type ?? '')) {
-      trace($, `not shown: a ${item?.type} item of Codex's`)
     }
   }
 

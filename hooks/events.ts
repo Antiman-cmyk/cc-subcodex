@@ -117,104 +117,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     const description = actionsText(item.commandActions)
     return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]
   }
-  if (message.method === 'item/completed' && item !== undefined) {
-    if (item.type === 'commandExecution') {
-      return [
-        {
-          t: 'cmd_done',
-          id: item.id ?? '',
-          output: item.aggregatedOutput ?? '',
-          exitCode: item.exitCode ?? null,
-        },
-      ]
-    }
-    // A message Codex sent while it works goes to the agent's caller.
-    if (item.type === 'agentMessage' && item.delivery === 'async') {
-      return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
-    }
-    if (item.type === 'agentMessage') {
-      return streamed.has(item.id ?? '')
-        ? []
-        : [
-            {
-              t: 'text',
-              text: item.text ?? '',
-              id: item.id,
-              ...(item.phase === 'final_answer' ? { isClosing: true } : {}),
-            },
-          ]
-    }
-    // Other items, one line each.
-    if (item.type === 'mcpToolCall') {
-      const asked = cut(JSON.stringify(item.arguments ?? {}), 300)
-      const failed = item.status === 'failed' ? ` failed: ${item.error?.message ?? 'no reason given'}` : ''
-      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`, item.id)]
-    }
-    if (item.type === 'webSearch') {
-      const what =
-        item.action?.type === 'open_page'
-          ? `opened ${item.action.url ?? 'a page'}`
-          : item.action?.type === 'find_in_page'
-            ? `looked for "${item.action.pattern ?? ''}" in ${item.action.url ?? 'a page'}`
-            : `searched the web: ${item.query ?? ''}`
-      const found = (item.results ?? [])
-        .filter(one => typeof one.url === 'string')
-        .slice(0, RESULTS)
-        .map(one => `\n- ${one.title ?? one.url} ${one.title === undefined ? '' : `(${one.url})`}`.trimEnd())
-      const more = (item.results ?? []).length - found.length
-      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`, item.id)]
-    }
-    if (item.type === 'plan' && (item.text ?? '') !== '') {
-      return [{ t: 'text', text: `[Codex's plan]\n${item.text}`, id: item.id, isAside: true }]
-    }
-    if (item.type === 'imageView') return [aside(`Codex looked at the image ${item.path ?? '?'}`, item.id)]
-    if (item.type === 'imageGeneration') {
-      const about = item.revisedPrompt == null ? '' : `: ${cut(item.revisedPrompt, 200)}`
-      return [
-        aside(
-          item.savedPath == null
-            ? `Codex generated an image${about}`
-            : `Codex generated an image, saved at ${item.savedPath}${about}`,
-          item.id,
-        ),
-      ]
-    }
-    if (item.type === 'sleep') {
-      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`, item.id)]
-    }
-    if (item.type === 'contextCompaction') {
-      return [{ t: 'compacted' }]
-    }
-    if (item.type === 'fileChange') {
-      const changes = item.changes ?? []
-      const id = item.id ?? ''
-      const isApplied = item.status !== 'failed' && item.status !== 'declined'
-      // Applied updates in place and new files are edit rows, one per file.
-      if (isApplied && changes.length > 0 && changes.every(isEditable)) {
-        return changes.map((change, at): Ev => ({
-          t: 'edit',
-          id: changes.length === 1 ? id : `${id}_${at}`,
-          path: change.path ?? '',
-          kind: change.kind?.type === 'add' ? 'add' : 'update',
-          diff: change.diff ?? '',
-        }))
-      }
-      // Anything else (a delete, a move, a failure) is a command row whose output is the diff.
-      const diff = changes
-        .map(change => `${change.kind?.type ?? 'update'} ${change.path}\n${change.diff ?? ''}`)
-        .join('\n')
-        .slice(0, 8000)
-      return [
-        { t: 'cmd', id, command: `apply_patch  # ${changes.map(change => change.path).join(', ')}` },
-        {
-          t: 'cmd_done',
-          id,
-          output: isApplied ? diff : `The edit was ${item.status === 'declined' ? 'declined' : 'not applied'}.\n${diff}`,
-          exitCode: isApplied ? 0 : 1,
-        },
-      ]
-    }
-  }
+  if (message.method === 'item/completed' && item !== undefined) return completedItem(item, streamed)
   if (message.method === 'item/commandExecution/outputDelta') {
     return [{ t: 'cmd_output', id: String(params.itemId ?? ''), text: String(params.delta ?? '') }]
   }
@@ -304,6 +207,102 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
       : [{ t: 'done' }]
   }
   return []
+}
+
+/**
+ * A completed item of the agent's own thread -> its events. Every kind of item
+ * Codex's server reports (the 19 of Codex 0.179) is named here.
+ */
+function completedItem(item: Item, streamed: Set<string>): Ev[] {
+  switch (item.type) {
+    // Shown otherwise: the task as the agent was given it, context a hook of
+    // Codex's added, thinking as it streamed, a tool of the mod's (as Codex
+    // asked for it), and sub-agents' starts, ends and the waits for them
+    // (threads.ts).
+    case 'userMessage':
+    case 'hookPrompt':
+    case 'reasoning':
+    case 'dynamicToolCall':
+    case 'subAgentActivity':
+    case 'collabAgentToolCall':
+      return []
+    case 'agentMessage':
+      // A message Codex sent while it works goes to the agent's caller, as message_parent's do.
+      if (item.delivery === 'async') return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
+      return streamed.has(item.id ?? '')
+        ? []
+        : [{ t: 'text', text: item.text ?? '', id: item.id, ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
+    case 'commandExecution':
+      return [{ t: 'cmd_done', id: item.id ?? '', output: item.aggregatedOutput ?? '', exitCode: item.exitCode ?? null }]
+    case 'fileChange': {
+      const changes = item.changes ?? []
+      const id = item.id ?? ''
+      const isApplied = item.status !== 'failed' && item.status !== 'declined'
+      // Applied updates in place and new files are edit rows, one per file.
+      if (isApplied && changes.length > 0 && changes.every(isEditable)) {
+        return changes.map((change, at): Ev => ({
+          t: 'edit',
+          id: changes.length === 1 ? id : `${id}_${at}`,
+          path: change.path ?? '',
+          kind: change.kind?.type === 'add' ? 'add' : 'update',
+          diff: change.diff ?? '',
+        }))
+      }
+      // Anything else (a delete, a move, a failure) is a command row whose output is the diff.
+      const diff = changes
+        .map(change => `${change.kind?.type ?? 'update'} ${change.path}\n${change.diff ?? ''}`)
+        .join('\n')
+        .slice(0, 8000)
+      return [
+        { t: 'cmd', id, command: `apply_patch  # ${changes.map(change => change.path).join(', ')}` },
+        {
+          t: 'cmd_done',
+          id,
+          output: isApplied ? diff : `The edit was ${item.status === 'declined' ? 'declined' : 'not applied'}.\n${diff}`,
+          exitCode: isApplied ? 0 : 1,
+        },
+      ]
+    }
+    // The rest, one line each.
+    case 'mcpToolCall': {
+      const asked = cut(JSON.stringify(item.arguments ?? {}), 300)
+      const failed = item.status === 'failed' ? ` failed: ${item.error?.message ?? 'no reason given'}` : ''
+      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`, item.id)]
+    }
+    case 'webSearch': {
+      const what =
+        item.action?.type === 'open_page'
+          ? `opened ${item.action.url ?? 'a page'}`
+          : item.action?.type === 'find_in_page'
+            ? `looked for "${item.action.pattern ?? ''}" in ${item.action.url ?? 'a page'}`
+            : `searched the web: ${item.query ?? ''}`
+      const found = (item.results ?? [])
+        .filter(one => typeof one.url === 'string')
+        .slice(0, RESULTS)
+        .map(one => `\n- ${one.title ?? one.url} ${one.title === undefined ? '' : `(${one.url})`}`.trimEnd())
+      const more = (item.results ?? []).length - found.length
+      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`, item.id)]
+    }
+    case 'plan':
+      return (item.text ?? '') === '' ? [] : [{ t: 'text', text: `[Codex's plan]\n${item.text}`, id: item.id, isAside: true }]
+    case 'imageView':
+      return [aside(`Codex looked at the image ${item.path ?? '?'}`, item.id)]
+    case 'imageGeneration': {
+      const about = item.revisedPrompt == null ? '' : `: ${cut(item.revisedPrompt, 200)}`
+      return [aside(item.savedPath == null ? `Codex generated an image${about}` : `Codex generated an image, saved at ${item.savedPath}${about}`, item.id)]
+    }
+    case 'sleep':
+      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`, item.id)]
+    case 'contextCompaction':
+      return [{ t: 'compacted' }]
+    // Never seen on the mod's threads (it starts no review, and Codex reports
+    // the output of its tools otherwise), and kinds a later Codex adds: nothing.
+    case 'functionCallOutput':
+    case 'enteredReviewMode':
+    case 'exitedReviewMode':
+    default:
+      return []
+  }
 }
 
 /**
