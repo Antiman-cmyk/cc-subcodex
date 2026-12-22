@@ -1,5 +1,6 @@
 """The engine side of the mod: results and hand-backs, edits, questions and answers, a SubagentStop hook that keeps
-the agent from ending, Codex's own sub-agents, long runs, workflows, background agents."""
+the agent from ending and a PreToolUse hook that refuses a workflow result, Codex's own sub-agents, long runs,
+workflows, background agents."""
 import glob
 import json
 import os
@@ -134,9 +135,16 @@ WORDS = sh('wc -w notes.txt', '(Get-Content notes.txt | Measure-Object -Word).Wo
 COUNTED = [[run(LINES)], answer('notes.txt has 3 lines.'), [run(WORDS)], answer('notes.txt has 3 lines and 3 words.')]
 
 
-def _blocking_hook(c: Case) -> str:
-    """Puts a SubagentStop hook in the person's settings that keeps an agent from ending once, saying HOOK_SAYS;
-    returns the file where each run of it records what it was given."""
+# What the hook says to keep an agent from ending (SubagentStop) or to refuse its workflow result (PreToolUse).
+DECISIONS = {'SubagentStop': {'decision': 'block', 'reason': HOOK_SAYS},
+             'PreToolUse': {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                                   'permissionDecisionReason': HOOK_SAYS}}}
+
+
+def _blocking_hook(c: Case, event: str = 'SubagentStop') -> str:
+    """Puts a hook in the person's settings that, once, keeps an agent from ending (SubagentStop) or refuses its
+    workflow result (PreToolUse on StructuredOutput), saying HOOK_SAYS; returns the file where each run of it records
+    what it was given."""
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
     script, kept, mark = (os.path.join(c.home, name).replace('\\', '/') for name in ('stop_hook.py', 'stop-hook.jsonl', 'stop-hook-blocked'))
     open(script, 'w').write(
@@ -146,15 +154,16 @@ def _blocking_hook(c: Case) -> str:
         f'    open({mark!r}, "x").close()\n'
         'except FileExistsError:\n'
         '    sys.exit(0)\n'
-        f'print(json.dumps({{"decision": "block", "reason": {HOOK_SAYS!r}}}))\n')
+        f'print({json.dumps(json.dumps(DECISIONS[event]))})\n')
     hook = {'type': 'command', 'command': f'{"python" if shutil.which("python") else "python3"} "{script}"'}
-    json.dump({'hooks': {'SubagentStop': [{'hooks': [hook]}]}}, open(f'{c.home}/.claude/settings.json', 'w'))
+    entry = {'matcher': 'StructuredOutput', 'hooks': [hook]} if event == 'PreToolUse' else {'hooks': [hook]}
+    json.dump({'hooks': {event: [entry]}}, open(f'{c.home}/.claude/settings.json', 'w'))
     return kept
 
 
-def _hook_runs(kept: str) -> list:
-    """The agent's last message as each run of the hook was given it."""
-    return [json.loads(line).get('last_assistant_message') for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
+def _hook_runs(kept: str, field: str = 'last_assistant_message') -> list:
+    """What each run of the hook was given in `field`: the agent's last message, or the tool's input."""
+    return [json.loads(line).get(field) for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
 
 
 def _stop_hook(c: Case, mode: str):
@@ -398,32 +407,32 @@ HOOKED = [[run('echo hello-from-worker')], [use('workflow_result', printed='firs
           answer('Submitted.')]
 
 
-def _workflow_stop_hook(c: Case, mode: str):
+def _workflow_hook(c: Case, mode: str):
     c.plain()
-    kept = _blocking_hook(c)
+    kept = _blocking_hook(c, 'PreToolUse')
     main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
     s = claude(c, main, HOOKED, mode=mode, extra=() if mode == 'auto' else ('--allowedTools', 'Workflow'))
     forms = s.calls('StructuredOutput')
-    c.check([str(form['input'].get('printed')) for form in forms] == ['first', 'second'] and 'SubagentStop hook' in forms[0]['text']
-            and 'SubagentStop hook' not in forms[1]['text'], 'the first workflow result was held back by the hook, the second taken')
-    runs = _hook_runs(kept)
-    c.check(runs[:1] == [json.dumps({'printed': 'first'}, separators=(',', ':'))], f'the hook was given the first result ({runs[:1]})')
+    c.check([str(form['input'].get('printed')) for form in forms] == ['first', 'second'] and HOOK_SAYS in forms[0]['text']
+            and HOOK_SAYS not in forms[1]['text'], 'the first workflow result was refused by the hook, the second taken')
+    runs = _hook_runs(kept, 'tool_input')
+    c.check(runs[:1] == [{'printed': 'first'}], f'the hook was given the first result ({runs[:1]})')
     told = [out for one in s.mocks.asked('openai') for out in outputs(one['body']) if HOOK_SAYS in out]
-    c.check(told and 'SubagentStop hook' in told[0] and 'accepted' not in told[0],
-            "Codex was given the hook's output as the answer to its first submission, not that it was accepted")
+    c.check(told and 'PreToolUse:StructuredOutput hook' in told[0] and 'accepted' not in told[0],
+            "Codex was given the hook's output, marked as the hook's, as the answer to its first submission, not that it was accepted")
     returned = re.search(r'<result>(.*?)</result>', s.result, re.S)
     c.check(returned and re.search(r'"printed":\s*"second"', returned.group(1)), f'the workflow returned the result submitted after the hook ({returned and returned.group(1)!r})')
     no_claude_spend(c, s)
 
 
 @case
-def workflow_stop_hook_default(c: Case):
-    _workflow_stop_hook(c, 'default')
+def workflow_hook_default(c: Case):
+    _workflow_hook(c, 'default')
 
 
 @case
-def workflow_stop_hook_auto(c: Case):
-    _workflow_stop_hook(c, 'auto')
+def workflow_hook_auto(c: Case):
+    _workflow_hook(c, 'auto')
 
 
 @case

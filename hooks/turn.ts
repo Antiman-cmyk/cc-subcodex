@@ -102,10 +102,10 @@ export function promptFor(pending: string[], isLate: boolean): string {
 
 /**
  * What Codex is told when a SubagentStop hook of the session kept the agent
- * from ending: the hook's output, and `then`, what it does after.
+ * from ending: the hook's output.
  */
-export const hookSaid = (output: string, then: string): string =>
-  `A SubagentStop hook of the Claude Code session kept your task from ending. Its output follows; it is not a message from the agent that delegated this task.\n\nStop hook feedback:\n${output}\n\nAddress the hook's output, then ${then}.`
+export const hookSaid = (output: string): string =>
+  `A SubagentStop hook of the Claude Code session kept your task from ending. Its output follows; it is not a message from the agent that delegated this task.\n\nStop hook feedback:\n${output}\n\nAddress the hook's output, then end your turn with your full final report again.`
 
 /**
  * A Codex turn on the agent's thread, started on its first pull, on

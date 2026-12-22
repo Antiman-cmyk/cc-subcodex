@@ -67,10 +67,7 @@ async function settle(
   agent.relay = undefined
   if (relay.tool === 'StructuredOutput' && isLetThrough) agent.hasResult = true
   trace($, `${relay.tool}: ${isLetThrough ? 'let through' : `not let through (${why})`}`)
-  const answer = relay.hookOutput === undefined
-    ? relay.answer(isLetThrough, why)
-    : { contentItems: [{ type: 'inputText', text: hookSaid(relay.hookOutput, `submit the workflow result again with ${RESULT}`) }], success: false }
-  await agent.run?.reply(relay.rpc, answer)
+  await agent.run?.reply(relay.rpc, relay.answer(isLetThrough, why))
 }
 
 /** The error text of the agent's latest tool result, where it is one. */
@@ -334,7 +331,7 @@ export const register: Register = on => {
           carryOn === 'remind'
             ? REMIND
             : carryOn === 'hook'
-              ? hookSaid(agent.hookOutput, agent.outputSchema === undefined ? 'end your turn with your full final report again' : `submit the workflow result with ${RESULT}`)
+              ? hookSaid(agent.hookOutput)
               : promptFor(pending, carryOn === 'late' || isSameTurn)
         agent.turns++
         trace(
@@ -519,8 +516,8 @@ export const register: Register = on => {
     const relay = agent?.relay
     if (agent !== undefined && relay !== undefined && tool === relay.tool && agent.run !== undefined) {
       const ran = await next(e)
-      const ok = ran.deny === undefined && ran.isError !== true && relay.hookOutput === undefined
-      await settle($, agent, relay, ok, relay.hookOutput !== undefined ? 'a SubagentStop hook kept the agent from ending' : (ran.deny ?? ran.text ?? 'the session refused it'))
+      const ok = ran.deny === undefined && ran.isError !== true
+      await settle($, agent, relay, ok, ran.deny ?? ran.text ?? 'the session refused it')
       return ran
     }
     // No hand-back while Codex is still at work.
@@ -533,22 +530,16 @@ export const register: Register = on => {
   })
 
   // A SubagentStop hook that keeps a Codex agent from ending: Codex is given
-  // the hook's output, as the answer to a workflow result it submitted while
-  // at work, else in another turn of its thread; it then ends or submits again.
+  // the hook's output in another turn of its thread, and then ends again.
+  // The engine ends an agent with a workflow result whatever the hook says.
   on('classic.SubagentStop', async ($, e, next) => {
     const decided = await next(e)
     const agent = agents.get(e.agent_id)
-    if (agent?.turnId === undefined || decided.block === undefined) return decided
+    if (agent?.turnId === undefined || agent.outputSchema !== undefined || decided.block === undefined) return decided
     trace($, `agent ${e.agent_id.slice(-6)}: a SubagentStop hook kept it from ending`)
-    if (agent.relay !== undefined && agent.run !== undefined) {
-      agent.relay.hookOutput = decided.block
-      return decided
-    }
     agent.closing = undefined
     agent.carryOn = 'hook'
     agent.hookOutput = decided.block
-    agent.hasResult = false
-    agent.isReminded = false
     return decided
   })
 

@@ -223,8 +223,6 @@ export type Relay = {
   input: Record<string, unknown>
   answer: (isLetThrough: boolean, why: string) => Record<string, unknown>
   isWritten: boolean
-  /** The output of a SubagentStop hook that kept the agent from ending as the tool ran: the call was not let through. */
-  hookOutput?: string
 }
 
 /** Where Codex is, and what its own setup says. */
