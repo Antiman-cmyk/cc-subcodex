@@ -441,7 +441,7 @@ export const register: Register = on => {
         answer: (ok, why) => ({
           contentItems: [{
             type: 'inputText',
-            text: ok ? 'The workflow result was accepted.' : `The native output validator refused this result: ${why}. Correct it and submit again.`,
+            text: ok ? 'The workflow result was accepted.' : `The Claude Code session refused this result: ${why}\n\nAddress that, then submit the workflow result again.`,
           }],
           success: ok,
         }),

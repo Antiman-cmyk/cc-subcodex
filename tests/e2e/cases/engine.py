@@ -420,6 +420,7 @@ def _workflow_hook(c: Case, mode: str):
     told = [out for one in s.mocks.asked('openai') for out in outputs(one['body']) if HOOK_SAYS in out]
     c.check(told and 'PreToolUse:StructuredOutput hook' in told[0] and 'accepted' not in told[0],
             "Codex was given the hook's output, marked as the hook's, as the answer to its first submission, not that it was accepted")
+    c.check(told and 'validator' not in told[0], f"... and not as a validator's ({told[:1]})")
     returned = re.search(r'<result>(.*?)</result>', s.result, re.S)
     c.check(returned and re.search(r'"printed":\s*"second"', returned.group(1)), f'the workflow returned the result submitted after the hook ({returned and returned.group(1)!r})')
     no_claude_spend(c, s)
