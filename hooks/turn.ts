@@ -78,16 +78,6 @@ async function addedDirs($: EngineInterface): Promise<string[]> {
   return rules?.directories.map(dir => dir.path) ?? []
 }
 
-/** Item kinds that get no line of their own (shown otherwise, or not at all). */
-const SILENT = [
-  'userMessage',
-  'hookPrompt',
-  'reasoning',
-  'agentMessage',
-  'collabAgentToolCall',
-  'dynamicToolCall',
-]
-
 /**
  * The prompt for Codex where it lacks earlier messages: those it has not taken
  * in yet, or (`isLost`) all of them, its thread being gone. Oldest first.
@@ -112,10 +102,10 @@ export function promptFor(pending: string[], isLate: boolean): string {
 
 /**
  * What Codex is told when a SubagentStop hook of the session kept the agent
- * from ending: the hook's output, and `then`, what it does after.
+ * from ending: the hook's output.
  */
-export const hookSaid = (output: string, then: string): string =>
-  `A SubagentStop hook of the Claude Code session kept your task from ending. Its output follows; it is not a message from the agent that delegated this task.\n\nStop hook feedback:\n${output}\n\nAddress the hook's output, then ${then}.`
+export const hookSaid = (output: string): string =>
+  `A SubagentStop hook of the Claude Code session kept your task from ending. Its output follows; it is not a message from the agent that delegated this task.\n\nStop hook feedback:\n${output}\n\nAddress the hook's output, then end your turn with your full final report again.`
 
 /**
  * A Codex turn on the agent's thread, started on its first pull, on
@@ -177,9 +167,6 @@ function codexRun(
         conn.warned.add(limitKey(limit))
         await run.push({ t: 'text', text: `[Codex usage limit nearly used up: ${limitText(limit)}]`, isAside: true })
       }
-    }
-    if (message.method === 'item/completed' && events.length === 0 && !SILENT.includes(item?.type ?? '')) {
-      trace($, `not shown: a ${item?.type} item of Codex's`)
     }
   }
 

@@ -259,3 +259,75 @@ def fast_default(c: Case):
     tiers = [(r['body'].get('service_tier'), 'x-openai-subagent' in {k.lower() for k in r['headers']}) for r in requests]
     c.check(any(sub for _, sub in tiers) and all(tier == 'priority' for tier, _ in tiers),
             f"Codex's requests, its sub-agent's too, ask for the Fast tier ({tiers})")
+
+
+@case
+def persistent_effort(c: Case):
+    c.plain()
+    # The person's Codex model cache: a listed model that offers persistent effort, one that does not, a hidden one that does.
+    levels = lambda *names: [{'effort': name, 'description': ''} for name in names]
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    json.dump({'models': [{'slug': 'gpt-long', 'visibility': 'list', 'supported_reasoning_levels': levels('low', 'persistent')},
+                          {'slug': CODEX, 'visibility': 'list', 'supported_reasoning_levels': levels('low', 'ultra')},
+                          {'slug': 'gpt-hidden', 'visibility': 'hide', 'supported_reasoning_levels': levels('low', 'persistent')}]},
+              open(f'{c.home}/.codex/models_cache.json', 'w'))
+    s = claude(c, [codex_task('Report that you are done.', head=f'@codex model={CODEX} effort=persistent')], [answer('Done.')])
+    # The agent types are listed in the main session's first request, one line each.
+    listed = re.search(r'- subcodex:codex: (.*?)\\n', json.dumps(s.mocks.asked('anthropic')[0]['body']))
+    told = listed.group(1) if listed else ''
+    c.check('`effort=persistent`, on gpt-long,' in told and 'gpt-hidden' not in told,
+            "the agent's description names persistent effort on the listed models that offer it")
+    c.check('the overall goal, what Codex is to deliver, and the criteria' in told,
+            "it tells Claude to agree on the goal, the delivery and its criteria before such a task")
+    threads = codex_threads(c)
+    c.check(threads and all(t['effort'] == 'persistent' for t in threads), f"Codex ran at persistent effort ({[t['effort'] for t in threads]})")
+
+
+# The tools Codex 0.179 offers the models of its catalog, by name (a tool with none by its type), in their namespace
+# where it is not `functions`; code mode's `exec` lists more, named alike. A tool not here fails `offered_tools`.
+KNOWN_TOOLS = {
+    'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models', 'message_parent',
+    'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'tool_search', 'web_search',
+    'request_user_input_async', 'send_message_to_user_async', 'clock.sleep', 'clock__curr_time',
+    'collaboration.followup_task', 'collaboration.interrupt_agent', 'collaboration.list_agents', 'collaboration.send_message',
+    'collaboration.spawn_agent', 'collaboration.wait_agent',
+}
+
+
+def _offered(body: dict) -> set[str]:
+    """The tools of one request to Codex's model."""
+    found = set()
+    def walk(tools, namespace):
+        for tool in tools or []:
+            if tool.get('type') == 'namespace':
+                walk(tool.get('tools'), tool.get('name'))
+                continue
+            name = tool.get('name') or tool.get('type')
+            found.add(name if namespace in (None, 'functions') else f'{namespace}.{name}')
+            if name == 'exec':
+                found.update(re.findall(r'^### `([^`]+)`', tool.get('description', ''), re.M))
+    walk(body.get('tools'), None)
+    for item in body.get('input', []):
+        if item.get('type') == 'additional_tools':
+            walk(item.get('tools'), None)
+    return found
+
+
+@case
+def offered_tools(c: Case):
+    c.plain()
+    # Every model Codex's own catalog lists, one agent each.
+    os.makedirs(f'{c.home}/.codex', exist_ok=True)
+    listed = subprocess.run([shutil.which('codex') or 'codex', 'debug', 'models', '--bundled'], capture_output=True, text=True,
+                            env={**os.environ, 'CODEX_HOME': f'{c.home}/.codex'})
+    models = [one['slug'] for one in json.loads(listed.stdout or '{}').get('models', []) if one.get('visibility') == 'list']
+    c.check(models, f"Codex's catalog lists models ({listed.stderr.strip()[-300:]})")
+    s = claude(c, [codex_task('Report that you are done.', model=model) for model in models])
+    by_model = {}
+    for request in s.mocks.asked('openai'):
+        if request['path'].endswith('/responses'):
+            by_model.setdefault(request['body'].get('model'), set()).update(_offered(request['body']))
+    c.check(set(models) <= set(by_model), f'each model was asked ({sorted(set(models) - set(by_model))} not)')
+    new = {model: sorted(tools - KNOWN_TOOLS) for model, tools in by_model.items() if tools - KNOWN_TOOLS}
+    c.check(not new, f'Codex offers no tool the mod is not checked against ({new}): see what Codex sends when one is used, '
+                     'and how the mod shows it, then add it to KNOWN_TOOLS')
