@@ -186,7 +186,7 @@ export const register: Register = on => {
 
   // Keeps the instruction files the engine loaded, for Codex's threads.
   on('prompt.context', async ($, e, next) => {
-    if (e.instructionFiles !== undefined && e.instructionFiles.length > 0) await keepInstructions($, e.instructionFiles)
+    if (e.instructionFiles !== undefined) await keepInstructions($, e.instructionFiles)
     return next(e)
   })
 

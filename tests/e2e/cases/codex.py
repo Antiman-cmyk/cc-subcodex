@@ -69,6 +69,16 @@ def context_default(c: Case):
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
 
 
+@case
+def context_excluded(c: Case):
+    c.plain()
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is KESTREL-7.\n')
+    os.makedirs(f'{c.home}/.claude', exist_ok=True)
+    json.dump({'claudeMdExcludes': ['**/CLAUDE.md']}, open(f'{c.home}/.claude/settings.json', 'w'))
+    s = claude(c, [codex_task('Say what you were given.')], [answer('Noted.')])
+    asked = json.dumps([r['body'] for r in s.mocks.asked('openai')])
+    c.check('Say what you were given.' in asked and 'KESTREL-7' not in asked, 'an instruction file the settings exclude does not reach Codex')
+
 
 @case
 def context_elsewhere(c: Case):

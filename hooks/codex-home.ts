@@ -330,27 +330,12 @@ export async function keepInstructions(
 
 /**
  * The Claude Code instructions a subagent would have in its context: the
- * files the engine loaded for this session, else the CLAUDE.md files of its
- * project.
+ * files the engine loaded for this session.
  */
-export async function claudeInstructions($: EngineInterface, home: string): Promise<string[]> {
-  const framed = (path: string, text: string): string =>
-    `Instructions the Claude Code session has in ${path} (written for Claude Code; follow what applies to your task):\n${text}`
-  const loaded = await read($, instructions).catch(() => null)
-  if (loaded !== null) {
-    return loaded.filter(file => file.content.trim() !== '').map(file => framed(file.path, file.content.trim()))
-  }
-  const project = await projectOf($)
-  const parts: string[] = []
-  for (const path of [`${home}/.claude/CLAUDE.md`, `${project}/CLAUDE.md`, `${project}/.claude/CLAUDE.md`]) {
-    try {
-      const text = (await $.fs.read(path)).trim()
-      if (text !== '') parts.push(framed(path, text))
-    } catch {
-      // No such file.
-    }
-  }
-  return parts
+export async function claudeInstructions($: EngineInterface): Promise<string[]> {
+  const loaded = (await read($, instructions).catch(() => null)) ?? []
+  return loaded.filter(file => file.content.trim() !== '').map(file =>
+    `Instructions the Claude Code session has in ${file.path} (written for Claude Code; follow what applies to your task):\n${file.content.trim()}`)
 }
 
 /** What of the person's Codex home the mod's lacks (`SHARED`): the links a server's start could not make. */
