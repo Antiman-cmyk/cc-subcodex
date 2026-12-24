@@ -2,13 +2,13 @@ import type { Child } from 'claude-code'
 
 /** One thing Codex did, in order. */
 export type Ev =
-  // `id` names the message a piece of streamed text belongs to. `isAside`
-  // marks a line the mod writes about what Codex did (it started a sub-agent,
-  // it compacted its context): shown, but not Codex's own words. `isClosing`
-  // marks the message Codex itself calls its final answer, apart from what it
-  // says along the way. `once` is the key of a line shown once per server (a
-  // warning every thread of it gives, a usage limit nearly used up).
-  | { t: 'text'; text: string; id?: string; isAside?: boolean; isClosing?: boolean; once?: string }
+  // A whole message or line. `isAside` marks a line the mod writes about what
+  // Codex did (it started a sub-agent, it compacted its context): shown, but
+  // not Codex's own words. `isClosing` marks the message Codex itself calls its
+  // final answer, apart from what it says along the way. `once` is the key of a
+  // line shown once per server (a warning every thread of it gives, a usage
+  // limit nearly used up).
+  | { t: 'text'; text: string; isAside?: boolean; isClosing?: boolean; once?: string }
   | { t: 'thinking'; text: string }
   // A command line, whole, as Codex ran it; `description` is what Codex
   // made of it (`Read notes.txt`), where it could tell.
@@ -65,12 +65,8 @@ export type Run = {
   background: Map<string, string>
   /** Answers something Codex asked (`rpc`); nothing where it asked nothing. */
   reply: (rpc: number | string | undefined, result: Record<string, unknown>) => Promise<void>
-  /**
-   * What the thread has said so far, across the turn's steps: its final
-   * answer (`closing`), and its latest message (`last`, with `lastOwn` the
-   * message's id).
-   */
-  said: { closing: string; last: string; lastOwn: string | undefined }
+  /** What the thread has said so far, across the turn's steps: its final answer (`closing`), and its latest message (`last`). */
+  said: { closing: string; last: string }
 }
 
 /** One of Codex's own sub-agents, by the thread it runs in: the name shown (its path below Codex's own) and whether it runs. */

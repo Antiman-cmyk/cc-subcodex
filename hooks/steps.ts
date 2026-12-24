@@ -6,7 +6,7 @@ import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, ROW_TOKENS } from '.
 import { editCall } from './edits'
 import { titleOf } from './events'
 import { trace } from './log'
-import { LOCAL_MODEL, NO_REPORT, NO_RESULT, mockRequests, type MockRequest } from './model-mock'
+import { LOCAL_MODEL, NO_REPORT, NO_RESULT, channel, mockRequests, type MockRequest } from './model-mock'
 import { hookSaid, promptFor, startTurn } from './turn'
 import type { Agent, Ev, Relay, Run, Tokens } from './types'
 
@@ -105,6 +105,8 @@ export type Ended = { ended: true; block: number; answer: string; own: string }
  * `Ended` where Codex's turn ended first. A command is a row of `commandTool`;
  * `take` gives the tokens of Codex's requests the step reports. While `isDue`,
  * Codex's closing message waits: the step ends before it in a checkpoint.
+ * `say` shows a text at once, or answers false: what the mod writes itself, the
+ * engine shows only when the step ends, with the next row.
  */
 export async function* mirror(
   e: TurnStepInput,
@@ -112,13 +114,11 @@ export async function* mirror(
   commandTool: 'Bash' | 'PowerShell' = 'Bash',
   take: () => Tokens | undefined = () => undefined,
   isDue: () => boolean = () => false,
+  say: (text: string) => AsyncGenerator<TurnStepChunk, boolean> = async function* () { return false },
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | Ended> {
   let block = 0
   let open: 'text' | 'thinking' | undefined
   let answer = ''
-  /** The id of the message the latest text is of. */
-  let lastText: string | undefined
-  // What was said before this step: a message cut by a step's end goes on in the next.
   const said = run.said
   const enter = (kind: 'text' | 'thinking'): void => {
     if (open !== undefined && open !== kind) block++
@@ -144,19 +144,19 @@ export async function* mirror(
         run.events.unshift(ev)
         return yield* toolStep(e, nextBlock(), callId(e, 'checkpoint'), CHECKPOINT, {}, answer, take())
       }
-      // Pieces of one message run on; a new message starts a paragraph.
-      const isNewMessage = ev.id === undefined || ev.id !== lastText
-      const text = open === 'text' && isNewMessage && answer !== '' ? `\n\n${ev.text}` : ev.text
-      enter('text')
-      lastText = ev.id
-      answer += text
-      if (ev.isAside !== true) {
-        const isNewOwn = ev.id === undefined || ev.id !== said.lastOwn
-        said.lastOwn = ev.id
-        said.last = isNewOwn ? ev.text : said.last + ev.text
-        if (ev.isClosing === true) said.closing += isNewOwn && said.closing !== '' ? `\n\n${ev.text}` : ev.text
+      const added = (before: string): string => (before === '' ? ev.text : `\n\n${ev.text}`)
+      if (ev.isAside !== true) said.last = ev.text
+      if (ev.isClosing === true) said.closing += added(said.closing)
+      answer += added(answer)
+      // What comes next may be minutes away: this is shown now.
+      if (ev.isClosing !== true && run.events.length === 0 && (yield* say(ev.text))) {
+        block = nextBlock() + 1
+        open = undefined
+      } else {
+        const text = open === 'text' ? `\n\n${ev.text}` : ev.text
+        enter('text')
+        yield { kind: 'text', index: block, text }
       }
-      yield { kind: 'text', index: block, text }
     }
     if (ev.t === 'cmd') {
       return yield* row(ev, ev.id, commandTool, { command: ev.command, description: ev.description ?? titleOf(ev.command) })
@@ -307,7 +307,20 @@ export async function* agentStep(
     await settle($, agent, relay, false, (await lastError($, agentId)) ?? 'the native tool call did not complete')
   }
 
-  const shown = yield* mirror(e, run, commandTool, take, isDue)
+  // A text as a response of the engine's own, up to the end of its one block, when the engine shows it. The response
+  // is read to its end: of one cut short the engine would guess the tokens, and count them as Claude's.
+  const say = async function* (text: string): AsyncGenerator<TurnStepChunk, boolean> {
+    if (channel.isOpen !== true || text.trim() === '') return false
+    let state: 'before' | 'said' | 'over' = 'before'
+    for await (const chunk of mockStep({ kind: 'say', text, model: e.model })) {
+      if (state !== 'over') yield chunk
+      if (chunk.kind === 'text') state = 'said'
+      else if (state === 'said') state = 'over'
+    }
+    if (state === 'before' && !next.signal.aborted) channel.isOpen = false
+    return state !== 'before'
+  }
+  const shown = yield* mirror(e, run, commandTool, take, isDue, say)
   if (!('ended' in shown)) return shown
 
   // The Codex turn is over.

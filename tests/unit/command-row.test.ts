@@ -81,7 +81,7 @@ test('a command still running after 19 minutes is answered as running; what Code
   // The read the row had begun goes on after it: what it brings is the next step's.
   const next: Ev[] = [
     { t: 'cmd_done', id: 'a', output: 'made\n', exitCode: 0 },
-    { t: 'text', text: 'It is made.', id: 'm2', isClosing: true },
+    { t: 'text', text: 'It is made.', isClosing: true },
     { t: 'done' },
   ]
   const pulled = run.pull()

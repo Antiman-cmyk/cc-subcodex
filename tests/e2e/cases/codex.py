@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, metadata, note, patch, run, run_for, search, sh, touch, use, wait_on
+from ..mocks import LINES, answer, metadata, note, patch, pause, run, run_for, search, sh, touch, use, wait_on
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -323,6 +323,20 @@ def _offered(body: dict) -> set[str]:
         if item.get('type') == 'additional_tools':
             walk(item.get('tools'), None)
     return found
+
+
+@case
+def said_at_once(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Go.')], [[note('First I look.'), pause(3), search('the weather'), pause(3), run('echo hi')], answer('All done.')])
+    words = next((r for r in s.rows if r['text'] == 'First I look.'), None)
+    line = next((r for r in s.rows if r['text'].startswith('[Codex searched the web')), None)
+    command = s.calls(COMMAND_ROW)[0]
+    c.check(words and line and words['at'] + 2 < line['at'], 'what Codex says is a row of its own once it is said, seconds before what it does next')
+    c.check(line and line['at'] + 2 < command['at'], 'so is the line about its search, before the command that comes next')
+    c.check(reported(s) == {f'{CODEX}-subcodex': [200, 20]}, f"Codex's tokens are reported once ({reported(s)})")
+    c.check(s.report() == 'All done.', f"the result is Codex's closing message ({s.report()!r})")
+    no_claude_spend(c, s)
 
 
 @case

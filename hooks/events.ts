@@ -2,14 +2,10 @@ import { MESSAGE } from './bridge'
 import { isEditable } from './edits'
 import type { Ev, Limit, Rpc, Tokens } from './types'
 
-/**
- * Per turn of a thread: messages that were streamed, those marked as the final
- * answer, and the tokens Codex's context held at its latest request to its
- * model, the size a compaction starts from.
- */
-export type Seen = { streamed: Set<string>; closing: Set<string>; asked: number | undefined }
+/** Per turn of a thread: the tokens Codex's context held at its latest request to its model, the size a compaction starts from. */
+export type Seen = { asked: number | undefined }
 
-export const newSeen = (asked?: number): Seen => ({ streamed: new Set(), closing: new Set(), asked })
+export const newSeen = (asked?: number): Seen => ({ asked })
 
 /** One of Codex's parsed reads of a command: what it reads, lists or searches. */
 export type CommandAction = { type?: string; command?: string; name?: string; path?: string | null; query?: string | null }
@@ -52,7 +48,7 @@ export type Item = {
 }
 
 /** A bracketed line about what Codex did; not Codex's own words. */
-export const aside = (text: string, id?: string): Extract<Ev, { t: 'text' }> => ({ t: 'text', text: `[${text}]`, id, isAside: true })
+export const aside = (text: string): Extract<Ev, { t: 'text' }> => ({ t: 'text', text: `[${text}]`, isAside: true })
 
 const cut = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most)}…` : text
@@ -98,24 +94,14 @@ export function titleOf(command: string): string {
 export function fromThread(message: Rpc, seen: Seen): Ev[] {
   const params = message.params ?? {}
   const item = params.item as Item | undefined
-  const { streamed, closing } = seen
 
-  if (message.method === 'item/started' && item?.type === 'agentMessage') {
-    if (item.phase === 'final_answer' && item.delivery !== 'async' && item.id !== undefined) closing.add(item.id)
-    return []
-  }
-  if (message.method === 'item/agentMessage/delta') {
-    const id = String(params.itemId)
-    streamed.add(id)
-    return [{ t: 'text', text: String(params.delta ?? ''), id, ...(closing.has(id) ? { isClosing: true } : {}) }]
-  }
   if (
     message.method === 'item/reasoning/summaryTextDelta' ||
     message.method === 'item/reasoning/textDelta'
   ) {
     return [{ t: 'thinking', text: String(params.delta ?? '') }]
   }
-  if (message.method === 'item/started' && item?.type === 'reasoning') return [{ t: 'responding' }]
+  if (message.method === 'item/started' && (item?.type === 'reasoning' || item?.type === 'agentMessage')) return [{ t: 'responding' }]
   if (message.method === 'item/started' && item?.type === 'commandExecution') {
     const description = actionsText(item.commandActions)
     return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]
@@ -150,7 +136,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
       .filter(entry => (entry.text ?? '') !== '')
       .map(entry => `\n- ${entry.kind ?? 'output'}: ${cut(entry.text ?? '', 300)}`)
     if (hook.status === 'completed' && said.length === 0) return []
-    return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`, hook.id)]
+    return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`)]
   }
   if (message.method === 'model/rerouted') {
     return [
@@ -201,7 +187,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
  * A completed item of the agent's own thread -> its events. Every kind of item
  * Codex's server reports (the 19 of Codex 0.179) is named here.
  */
-function completedItem(item: Item, { streamed, asked }: Seen): Ev[] {
+function completedItem(item: Item, { asked }: Seen): Ev[] {
   switch (item.type) {
     // Shown otherwise: the task as the agent was given it, context a hook of
     // Codex's added, thinking as it streamed, a tool of the mod's (as Codex
@@ -217,9 +203,7 @@ function completedItem(item: Item, { streamed, asked }: Seen): Ev[] {
     case 'agentMessage':
       // A message Codex sent while it works goes to the agent's caller, as message_parent's do.
       if (item.delivery === 'async') return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
-      return streamed.has(item.id ?? '')
-        ? []
-        : [{ t: 'text', text: item.text ?? '', id: item.id, ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
+      return [{ t: 'text', text: item.text ?? '', ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
     case 'commandExecution': {
       const output = item.status === 'declined' ? 'The command was declined: it did not run.' : item.aggregatedOutput ?? ''
       return [{ t: 'cmd_done', id: item.id ?? '', output, exitCode: item.exitCode ?? null }]
@@ -257,7 +241,7 @@ function completedItem(item: Item, { streamed, asked }: Seen): Ev[] {
     case 'mcpToolCall': {
       const asked = cut(JSON.stringify(item.arguments ?? {}), 300)
       const failed = item.status === 'failed' ? ` failed: ${item.error?.message ?? 'no reason given'}` : ''
-      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`, item.id)]
+      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`)]
     }
     case 'webSearch': {
       const what =
@@ -271,18 +255,18 @@ function completedItem(item: Item, { streamed, asked }: Seen): Ev[] {
         .slice(0, RESULTS)
         .map(one => `\n- ${one.title ?? one.url} ${one.title === undefined ? '' : `(${one.url})`}`.trimEnd())
       const more = (item.results ?? []).length - found.length
-      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`, item.id)]
+      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`)]
     }
     case 'plan':
-      return (item.text ?? '') === '' ? [] : [{ t: 'text', text: `[Codex's plan]\n${item.text}`, id: item.id, isAside: true }]
+      return (item.text ?? '') === '' ? [] : [{ t: 'text', text: `[Codex's plan]\n${item.text}`, isAside: true }]
     case 'imageView':
-      return [aside(`Codex looked at the image ${item.path ?? '?'}`, item.id)]
+      return [aside(`Codex looked at the image ${item.path ?? '?'}`)]
     case 'imageGeneration': {
       const about = item.revisedPrompt == null ? '' : `: ${cut(item.revisedPrompt, 200)}`
-      return [aside(item.savedPath == null ? `Codex generated an image${about}` : `Codex generated an image, saved at ${item.savedPath}${about}`, item.id)]
+      return [aside(item.savedPath == null ? `Codex generated an image${about}` : `Codex generated an image, saved at ${item.savedPath}${about}`)]
     }
     case 'sleep':
-      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`, item.id)]
+      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`)]
     case 'contextCompaction':
       return [aside(`Codex compacted its own context${asked === undefined ? '' : `, at about ${Math.round(asked / 1000)}k tokens`}`)]
     // Never seen on the mod's threads (it starts no review, and Codex reports

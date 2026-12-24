@@ -29,9 +29,9 @@ describe('a run', () => {
     const conn = connOf([{ method: 'item/started', params: { threadId: 'root' } }, { method: 'turn/completed', params: { threadId: 'root' } }])
     const run = newRun(engine($), conn)
     conn.route = async message => {
-      await run.push(message.method === 'turn/completed' ? { t: 'done' } : { t: 'text', text: 'Working.', id: 'm1' })
+      await run.push(message.method === 'turn/completed' ? { t: 'done' } : { t: 'text', text: 'Working.' })
     }
-    expect(await run.pull()).toEqual({ t: 'text', text: 'Working.', id: 'm1' })
+    expect(await run.pull()).toEqual({ t: 'text', text: 'Working.' })
     expect(await run.pull()).toEqual({ t: 'done' })
     expect(await run.pull()).toEqual({ t: 'done' })
   })

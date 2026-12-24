@@ -27,12 +27,12 @@ export function activityLine($: EngineInterface, conn: Conn, message: Rpc, item:
   if (isStart) {
     if (item.agentThreadId !== undefined) conn.subs.set(item.agentThreadId, { name, isRunning: true })
     const how = [item.model, item.reasoningEffort].filter(Boolean).join(', ')
-    return aside(`${actorOf(conn, thread)} started sub-agent ${name}${how === '' ? '' : ` (${how})`}`, item.id)
+    return aside(`${actorOf(conn, thread)} started sub-agent ${name}${how === '' ? '' : ` (${how})`}`)
   }
   if (item.kind === 'interacted' && sub !== undefined) sub.isRunning = true
   if (item.kind !== 'completed' && item.kind !== 'interrupted') return undefined
   if (sub !== undefined) sub.isRunning = false
-  return aside(`Sub-agent ${name} ${item.kind === 'completed' ? 'finished' : 'was interrupted'}`, item.id)
+  return aside(`Sub-agent ${name} ${item.kind === 'completed' ? 'finished' : 'was interrupted'}`)
 }
 
 /** The lines, as Codex's turn ends, for its sub-agents that have not finished. */

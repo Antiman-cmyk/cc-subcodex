@@ -10,33 +10,20 @@ const text = (events: Ev[]): string => events.map(ev => (ev.t === 'text' ? ev.te
 const completed = (item: Record<string, unknown>) => ({ method: 'item/completed', params: { threadId: 't', item } })
 
 describe("Codex's messages", () => {
-  test('the message Codex marks as its final answer is told apart from what it says along the way', () => {
-    const seen = newSeen()
-    fromThread({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm1', text: '', phase: 'commentary' } } }, seen)
-    const along = fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Looking.' } }, seen)
-    fromThread({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm2', text: '', phase: 'final_answer' } } }, seen)
-    const final = fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm2', delta: 'It is red.' } }, seen)
-    expect(along).toEqual([{ t: 'text', text: 'Looking.', id: 'm1' }])
-    expect(final).toEqual([{ t: 'text', text: 'It is red.', id: 'm2', isClosing: true }])
-  })
-
-  test('a message that came in pieces is not said again when it completes', () => {
-    const seen = newSeen()
-    fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Hi' } }, seen)
-    expect(fromThread(completed({ type: 'agentMessage', id: 'm1', text: 'Hi' }), seen)).toEqual([])
-    // One that did not is said when it completes.
-    expect(fromThread(completed({ type: 'agentMessage', id: 'm9', text: 'Whole', phase: null }), seen)).toEqual([
-      { t: 'text', text: 'Whole', id: 'm9' },
-    ])
+  test('a message is taken whole once it is said, the one Codex marks as its final answer told apart', () => {
+    const item = { type: 'agentMessage', id: 'm1', text: '', phase: 'commentary' }
+    // Its start says that Codex's model answers again.
+    expect(fromThread({ method: 'item/started', params: { item } }, newSeen())).toEqual([{ t: 'responding' }])
+    expect(fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Look' } }, newSeen())).toEqual([])
+    expect(fromThread(completed({ ...item, text: 'Looking.' }), newSeen())).toEqual([{ t: 'text', text: 'Looking.' }])
+    expect(fromThread(completed({ ...item, text: 'It is red.', phase: 'final_answer' }), newSeen())).toEqual([{ t: 'text', text: 'It is red.', isClosing: true }])
+    expect(fromThread(completed({ ...item, text: 'Whole.', phase: null }), newSeen())).toEqual([{ t: 'text', text: 'Whole.' }])
   })
 
   test('a message Codex sends while it works goes to the caller, not into its final answer', () => {
-    const seen = newSeen()
     // As Codex 0.179 sends a question it does not wait on (request_user_input_async).
     const item = { type: 'agentMessage', id: 'call_5', text: 'Cover the CLI too?\n- Yes\n- No', phase: 'final_answer', delivery: 'async' }
-    expect(fromThread({ method: 'item/started', params: { item } }, seen)).toEqual([])
-    expect(fromThread(completed(item), seen)).toEqual([{ t: 'ctool', name: 'message_parent', args: { message: 'Cover the CLI too?\n- Yes\n- No' } }])
-    expect(seen.closing.size).toBe(0)
+    expect(fromThread(completed(item), newSeen())).toEqual([{ t: 'ctool', name: 'message_parent', args: { message: 'Cover the CLI too?\n- Yes\n- No' } }])
   })
 })
 

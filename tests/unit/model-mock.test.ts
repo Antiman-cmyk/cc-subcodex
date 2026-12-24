@@ -3,7 +3,7 @@ import type { Register } from 'claude-code'
 
 import { toolsFor, RESULT } from '../../hooks/bridge'
 import { agents, newAgent } from '../../hooks/agents'
-import { LOCAL_MODEL, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
+import { LOCAL_MODEL, channel, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
 
 describe('local model response mock', () => {
   test('JSON and SSE preserve the exact tool input and bind the acknowledgement to its ID', () => {
@@ -16,6 +16,15 @@ describe('local model response mock', () => {
     expect(JSON.parse(wire[2].delta.partial_json)).toEqual(request.input)
     expect(wire[4].delta.safeguard_results[0].status.tool_uses).toEqual({ one: { type: 'evaluated', outcome: 'not_flagged' } })
     expect(Object.values(message.usage).every(value => value === 0)).toBe(true)
+  })
+
+  test("what Codex says is a response of one text block, by Codex's model, that counts no tokens", () => {
+    const wire = mockResponse({ kind: 'say', text: 'First I look.\n看看', model: 'gpt-6-luna-subcodex' }, true, 'two').text.split('\n\n').filter(Boolean)
+      .map(event => JSON.parse(event.split('\ndata: ')[1] as string))
+    expect(wire[0].message.model).toBe('gpt-6-luna-subcodex')
+    expect(wire[1].content_block).toEqual({ type: 'text', text: '' })
+    expect(wire[2].delta).toEqual({ type: 'text_delta', text: 'First I look.\n看看' })
+    expect([wire[0].message.usage, wire[4].usage].flatMap(usage => Object.values(usage)).every(value => value === 0)).toBe(true)
   })
 
   test('a workflow result is submitted through a Codex tool that has the native schema', () => {
@@ -53,7 +62,9 @@ describe('local model response mock', () => {
       headers: { 'X-Claude-Code-Agent-Id': id }, body: JSON.stringify({ model, safeguards: safeguards ? [{ type: 'dangerous_tool_use' }] : [] }),
     } })
     try {
+      channel.isOpen = undefined
       const a = await handler($, event('mock-test-a'), next)
+      expect(channel.isOpen).toBe(true)
       const b = await handler($, event('mock-test-b'), next)
       expect(JSON.parse(a.value.text).content[0].input.message).toBe('first')
       expect(JSON.parse(b.value.text).content[0].input.message).toBe('second')

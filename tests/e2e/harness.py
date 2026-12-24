@@ -5,6 +5,7 @@ of the person's own Claude Code or Codex is read or written.
 """
 from __future__ import annotations
 
+import datetime
 import glob
 import json
 import os
@@ -98,10 +99,10 @@ class Session:
                 usage = m.get('usage') or {}
                 for block in m.get('content') if isinstance(m.get('content'), list) else []:
                     if block.get('type') == 'text' and r['type'] == 'assistant':
-                        rows.append({'kind': 'text', 'by': m.get('model'), 'text': block['text'], 'tokens': sum(usage.get(k) or 0 for k in TOKENS)})
+                        rows.append({'kind': 'text', 'by': m.get('model'), 'text': block['text'], 'tokens': sum(usage.get(k) or 0 for k in TOKENS), 'at': _seconds(r)})
                     elif block.get('type') == 'tool_use':
                         calls[block['id']] = {'kind': 'call', 'by': m.get('model'), 'name': block['name'], 'input': block['input'],
-                                              'text': '', 'error': None, 'tokens': sum(usage.get(k) or 0 for k in TOKENS)}
+                                              'text': '', 'error': None, 'tokens': sum(usage.get(k) or 0 for k in TOKENS), 'at': _seconds(r)}
                         rows.append(calls[block['id']])
                     elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                         calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
@@ -136,6 +137,11 @@ class Session:
 
     def traced(self, text: str) -> bool:
         return f'subcodex: {text}' in self.log or text in self.log
+
+
+def _seconds(row: dict) -> float:
+    """When a transcript's row was made."""
+    return datetime.datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
 
 
 def _text(content) -> str:
@@ -342,7 +348,8 @@ def no_claude_spend(c: Case, s: Session, rows=None) -> None:
     c.check(all(r['tokens'] == 0 for r in mine if r.get('by') == '<synthetic>'), "a row of the mod's with no Codex tokens to report records zero tokens")
     c.check(all(not r.get('by') or r['by'] == '<synthetic>' or is_codex_model(r['by']) for r in rows), 'no row was produced by a Claude model')
     priced = [model for line in open(os.path.join(s.folder, 'out.jsonl'), errors='ignore') if '"result"' in line
-              for model in (json.loads(line).get('modelUsage') or {}) if is_codex_model(model)]
+              for model, used in (json.loads(line).get('modelUsage') or {}).items()
+              if is_codex_model(model) or model == 'subcodex-local' and (used.get('outputTokens') or used.get('costUSD'))]
     c.check(not priced, f"Claude Code counts no cost of Codex's tokens ({priced})")
     attempted = sum('[API REQUEST]' in line and 'source=agent:custom:subcodex:codex' in line for line in s.log.splitlines())
     local = sum('local protocol:' in line and 'no Claude request' in line for line in s.log.splitlines())

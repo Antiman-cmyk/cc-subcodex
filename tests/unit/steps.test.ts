@@ -15,9 +15,10 @@ const runOf = (events: Ev[]): Run => {
   run.isOver = true
   return run
 }
-async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean) {
+type Say = (text: string) => AsyncGenerator<TurnStepChunk, boolean>
+async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean, say?: Say) {
   const chunks: TurnStepChunk[] = []
-  const walk = mirror(STEP, run, commandTool, take, isDue)
+  const walk = mirror(STEP, run, commandTool, take, isDue, say)
   for (;;) {
     const next = await walk.next()
     if (next.done === true) return { chunks, result: next.value }
@@ -27,7 +28,7 @@ async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?
 
 describe('a step written from what Codex does', () => {
   test('text up to a command, then the command as a Bash call that waits for its output', async () => {
-    const run = runOf([{ t: 'text', text: 'Running it.', id: 'm1' }, { t: 'cmd', id: 'exec-1', command: 'echo hi' }, { t: 'text', text: 'never reached in this step' }])
+    const run = runOf([{ t: 'text', text: 'Running it.' }, { t: 'cmd', id: 'exec-1', command: 'echo hi' }, { t: 'text', text: 'never reached in this step' }])
     const { chunks, result } = await step(run)
     expect(chunks[0]).toEqual({ kind: 'text', index: 0, text: 'Running it.' })
     expect('ended' in result).toBe(false)
@@ -64,10 +65,9 @@ describe('a step written from what Codex does', () => {
   test("the closing message is the one Codex marked final: not what it said along the way, or a line of the mod's", async () => {
     const { result } = await step(
       runOf([
-        { t: 'text', text: 'I will look.', id: 'm1' },
+        { t: 'text', text: 'I will look.' },
         { t: 'text', text: '[Codex looked at the image red.png]', isAside: true },
-        { t: 'text', text: 'It is ', id: 'm2', isClosing: true },
-        { t: 'text', text: 'red.', id: 'm2', isClosing: true },
+        { t: 'text', text: 'It is red.', isClosing: true },
         { t: 'done' },
       ]),
     )
@@ -76,22 +76,22 @@ describe('a step written from what Codex does', () => {
     expect('ended' in result && result.answer).toContain('[Codex looked at the image red.png]')
   })
 
-  test('a closing message a step ends in the middle of is whole in the step that ends the turn', async () => {
+  test('two closing messages with a row between them are one in the step that ends the turn', async () => {
     const run = runOf([
-      { t: 'text', text: 'It is ', id: 'm2', isClosing: true },
+      { t: 'text', text: 'It is red.', isClosing: true },
       { t: 'cmd', id: 'exec-9', command: 'wc -l notes.txt' },
-      { t: 'text', text: 'red.', id: 'm2', isClosing: true },
+      { t: 'text', text: 'And round.', isClosing: true },
       { t: 'done' },
     ])
     const first = await step(run)
     expect('ended' in first.result).toBe(false)
     const second = await step(run)
-    expect('ended' in second.result && second.result.own).toBe('It is red.')
-    expect('ended' in second.result && second.result.answer).toBe('red.')
+    expect('ended' in second.result && second.result.own).toBe('It is red.\n\nAnd round.')
+    expect('ended' in second.result && second.result.answer).toBe('And round.')
   })
 
   test('where Codex marks no final message, the last message of its own is the closing one', async () => {
-    const { result } = await step(runOf([{ t: 'text', text: 'First.', id: 'm1' }, { t: 'text', text: 'Review comment: one finding.', id: 'm2' }, { t: 'done' }]))
+    const { result } = await step(runOf([{ t: 'text', text: 'First.' }, { t: 'text', text: 'Review comment: one finding.' }, { t: 'done' }]))
     expect('ended' in result && result.own).toBe('Review comment: one finding.')
   })
 
@@ -99,6 +99,34 @@ describe('a step written from what Codex does', () => {
     const { result } = await step(runOf([{ t: 'text', text: '[Codex compacted its own context]', isAside: true }, { t: 'text', text: '[Codex waited 2 s]', isAside: true }, { t: 'done' }]))
     expect('ended' in result && result.answer).toBe('[Codex compacted its own context]\n\n[Codex waited 2 s]')
     expect('ended' in result && result.own).toBe('')
+  })
+
+  test('a text with nothing behind it yet is shown at once, as a block before what follows', async () => {
+    const shown: string[] = []
+    const run = runOf([{ t: 'text', text: '[Codex waited 2 s]', isAside: true }, { t: 'text', text: 'First I look.' }])
+    const { chunks, result } = await step(run, 'Bash', undefined, undefined, async function* (text) {
+      shown.push(text)
+      run.events.push({ t: 'cmd', id: 'exec-1', command: 'ls' })
+      return true
+    })
+    expect(shown).toEqual(['First I look.'])
+    expect(chunks.map(chunk => ('index' in chunk ? [chunk.kind, chunk.index] : [chunk.kind]))).toEqual([['text', 0], ['tool', 2], ['input', 2], ['stop']])
+    expect('ended' in result ? '' : result.answer).toBe('[Codex waited 2 s]\n\nFirst I look.')
+  })
+
+  test('where that cannot be done, and for the closing message, the text is in the step itself', async () => {
+    const asked: string[] = []
+    const { chunks } = await step(runOf([{ t: 'text', text: 'First I look.' }]), 'Bash', undefined, undefined, async function* (text) {
+      asked.push(text)
+      return false
+    })
+    expect(chunks).toEqual([{ kind: 'text', index: 0, text: 'First I look.' }])
+    const last = await step(runOf([{ t: 'text', text: 'All done.', isClosing: true }]), 'Bash', undefined, undefined, async function* (text) {
+      asked.push(text)
+      return true
+    })
+    expect(last.chunks).toEqual([{ kind: 'text', index: 0, text: 'All done.' }])
+    expect(asked).toEqual(['First I look.'])
   })
 
   test("something Codex asks of the session is a row of the mod's own tool, remembered with the request to answer", async () => {
@@ -148,7 +176,7 @@ describe("the tokens of Codex's requests", () => {
   })
 
   test("while more is due, Codex's closing message waits: the step ends before it in a checkpoint", async () => {
-    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', id: 'm1', isClosing: true }])
+    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', isClosing: true }])
     const pending = [spent(100, 1), spent(100, 1)]
     const take = () => takeSpent(pending, 100)
     const isDue = () => pending.length > 0
