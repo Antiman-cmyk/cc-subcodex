@@ -119,40 +119,36 @@ export function imagesOf(result: unknown): string[] {
   })
 }
 
+/** The answer to a tool call of Codex's, as app-server takes it. */
+export const toolAnswer = (text: string, isDone: boolean, images: string[] = []): Record<string, unknown> => ({
+  contentItems: [{ type: 'inputText', text }, ...images.map(imageUrl => ({ type: 'inputImage', imageUrl }))],
+  success: isDone,
+})
+
 /** Runs a call of one of the session's tools for Codex: its text, and the images it gave. */
 export async function runForCodex(
   $: EngineInterface,
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ text: string; images: string[]; isDone: boolean }> {
-  let text: string
-  let images: string[] = []
-  let isDone = false
-  if (!isOffered(name)) {
-    text = `${name} is not offered to Codex: it is given what the Claude session has connected (MCP servers, connectors, plugins' tools), and has its own tools for the rest.`
-  } else {
-    try {
-      // A call a deny rule of the session's settings covers is refused, not run.
-      const checked = await $.tool.check({ tool: name, input: own(args) })
-      const ran = checked.decision === 'deny' && checked.rule !== undefined
-        ? { deny: checked.reason ?? `the rule ${checked.rule}` }
-        : await $.tool.call({ ...own(args), tool: name } as never)
-      if (ran.deny !== undefined) {
-        text = `The Claude session did not allow this call: ${ran.deny}`
-      } else {
-        isDone = ran.isError !== true
-        images = imagesOf(ran.result)
-        text =
-          ran.text ??
-          (typeof ran.result === 'string' ? ran.result : JSON.stringify(ran.result ?? ''))
-      }
-    } catch (error) {
-      text = `The call could not be made: ${String(error)}`
-    }
-  }
-  return {
+  const gave = (text: string, isDone = false, images: string[] = []) => ({
     text: text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut]` : text,
     images,
     isDone,
+  })
+  if (!isOffered(name)) {
+    return gave(`${name} is not offered to Codex: it is given what the Claude session has connected (MCP servers, connectors, plugins' tools), and has its own tools for the rest.`)
+  }
+  try {
+    // A call a deny rule of the session's settings covers is refused, not run.
+    const checked = await $.tool.check({ tool: name, input: own(args) })
+    const ran = checked.decision === 'deny' && checked.rule !== undefined
+      ? { deny: checked.reason ?? `the rule ${checked.rule}` }
+      : await $.tool.call({ ...own(args), tool: name } as never)
+    if (ran.deny !== undefined) return gave(`The Claude session did not allow this call: ${ran.deny}`)
+    const text = ran.text ?? (typeof ran.result === 'string' ? ran.result : JSON.stringify(ran.result ?? ''))
+    return gave(text, ran.isError !== true, imagesOf(ran.result))
+  } catch (error) {
+    return gave(`The call could not be made: ${String(error)}`)
   }
 }

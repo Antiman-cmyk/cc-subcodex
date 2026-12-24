@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { actionsText, fromServer, fromThread, newSeen, subName } from '../../hooks/events'
+import { actionsText, fromThread, limitsOf, newSeen, subName, usageOf } from '../../hooks/events'
 import type { Ev } from '../../hooks/types'
 
 // What app-server sends -> what the transcript shows. The messages below are
@@ -184,28 +184,26 @@ describe("what Codex does with means of its own", () => {
     expect(fromThread({ method: 'hook/started', params: { threadId: 't', run: { eventName: 'preToolUse', status: 'running', entries: [] } } }, newSeen())).toEqual([])
   })
 
-  test('a plan, a compaction', () => {
+  test('a plan, a compaction with the tokens its context had reached, where they are known', () => {
     const seen = newSeen()
     expect(text(fromThread({ method: 'turn/plan/updated', params: { explanation: null, plan: [{ step: 'Read', status: 'completed' }, { step: 'Fix', status: 'inProgress' }, { step: 'Test', status: 'pending' }] } }, seen))).toBe(
       "[Codex's plan]\n- [x] Read\n- [ ] Fix (in progress)\n- [ ] Test",
     )
-    expect(fromThread(completed({ type: 'contextCompaction', id: 'c' }), seen)).toEqual([{ t: 'compacted' }])
+    expect(text(fromThread(completed({ type: 'contextCompaction', id: 'c' }), seen))).toBe('[Codex compacted its own context]')
+    expect(text(fromThread(completed({ type: 'contextCompaction', id: 'c' }), newSeen(450_000)))).toBe('[Codex compacted its own context, at about 450k tokens]')
   })
 })
 
 describe('counts and limits', () => {
   test("a thread's token count", () => {
     const count = (n: number) => ({ totalTokens: n, inputTokens: n - 10, cachedInputTokens: 5, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0 })
-    const events = fromThread({ method: 'thread/tokenUsage/updated', params: { threadId: 't', turnId: 'u', tokenUsage: { total: count(300), last: count(100), modelContextWindow: 475000 } } }, newSeen())
-    expect(events).toEqual([{ t: 'usage', tokens: 100, used: { input: 90, cached: 5, cacheWrite: 0, output: 10 } }])
+    const read = usageOf({ threadId: 't', turnId: 'u', tokenUsage: { total: count(300), last: count(100), modelContextWindow: 475000 } })
+    expect(read).toEqual({ tokens: 100, used: { input: 90, cached: 5, cacheWrite: 0, output: 10 } })
   })
 
   test("the person's usage limits, each window that is reported", () => {
-    const events = fromServer({
-      method: 'account/rateLimits/updated',
-      params: { rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: 1794600000 }, secondary: null } },
-    })
-    expect(events).toEqual([{ t: 'limits', limits: [{ name: undefined, minutes: 300, resetsAt: 1794600000, used: 34 }] }])
+    const limits = limitsOf({ rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: 1794600000 }, secondary: null } })
+    expect(limits).toEqual([{ name: undefined, minutes: 300, resetsAt: 1794600000, used: 34 }])
   })
 })
 
@@ -256,7 +254,7 @@ describe('warnings', () => {
     expect(fromThread({ method: 'warning', params: { threadId: 't', message: 'flag x is deprecated' } }, newSeen())).toEqual([
       { t: 'text', text: '[Codex warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
     ])
-    expect(fromServer({ method: 'configWarning', params: { summary: 'flag x is deprecated', details: null } })).toEqual([
+    expect(fromThread({ method: 'configWarning', params: { summary: 'flag x is deprecated', details: null } }, newSeen())).toEqual([
       { t: 'text', text: '[Codex config warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
     ])
   })

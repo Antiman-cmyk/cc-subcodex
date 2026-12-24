@@ -1,16 +1,20 @@
-import type { TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
+import type { EngineInterface, StreamNext, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER } from './config'
+import { merged, saidTo, untaken } from './agents'
+import { REMIND, toolAnswer } from './bridge'
+import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, ROW_TOKENS } from './config'
 import { editCall } from './edits'
-import type { Ev, Run, Tokens } from './types'
+import { trace } from './log'
+import { LOCAL_MODEL, NO_REPORT, NO_RESULT, mockRequests, type MockRequest } from './model-mock'
+import { hookSaid, promptFor, startTurn } from './turn'
+import type { Agent, Ev, Relay, Run, Tokens } from './types'
+
+/** The start of the id of every row the mod writes for an agent. */
+export const rowPrefix = (agentId: string | undefined): string => `${CALL_PREFIX}${String(agentId).slice(-6)}_`
 
 /** A tool-call id for a row the mod writes, unique in the agent's conversation. */
-export function callId(e: TurnStepInput, short: string, what: string): string {
-  return `${CALL_PREFIX}${short}_${e.turnId.slice(-8)}_${e.index}_${what}`.replace(
-    /[^a-zA-Z0-9_-]/g,
-    '',
-  )
-}
+export const callId = (e: TurnStepInput, what: string): string =>
+  `${rowPrefix(e.agentId)}${e.turnId.slice(-8)}_${e.index}_${what}`.replace(/[^a-zA-Z0-9_-]/g, '')
 
 /**
  * The usage of a step the mod wrote: the tokens of Codex's requests it
@@ -96,14 +100,13 @@ export type Ended = { ended: true; block: number; answer: string; own: string }
 
 /**
  * Writes one step of the agent's transcript from Codex's events, up to the
- * first tool call (a command, an edit, a tool of the session's). Returns that step, or
+ * first row (a command, an edit, a tool of the session's). Returns that step, or
  * `Ended` where Codex's turn ended first. A command is a row of `commandTool`;
  * `take` gives the tokens of Codex's requests the step reports. While `isDue`,
  * Codex's closing message waits: the step ends before it in a checkpoint.
  */
 export async function* mirror(
   e: TurnStepInput,
-  short: string,
   run: Run,
   commandTool: 'Bash' | 'PowerShell' = 'Bash',
   take: () => Tokens | undefined = () => undefined,
@@ -112,40 +115,39 @@ export async function* mirror(
   let block = 0
   let open: 'text' | 'thinking' | undefined
   let answer = ''
+  /** The id of the message the latest text is of. */
+  let lastText: string | undefined
   // What was said before this step: a message cut by a step's end goes on in the next.
   const said = run.said
   const enter = (kind: 'text' | 'thinking'): void => {
     if (open !== undefined && open !== kind) block++
     open = kind
   }
+  /** The block after what this step has said. */
+  const nextBlock = (): number => (open === undefined ? block : block + 1)
+  /** The step's end in a row that shows `ev`, for the hook that answers it. */
+  const row = (ev: Ev, what: string, name: string, input: Record<string, unknown>) => {
+    const id = callId(e, what)
+    run.rows.set(id, ev)
+    return toolStep(e, nextBlock(), id, name, input, answer, take())
+  }
 
   for (;;) {
-    const taken = run.buffered.shift() ?? (await run.pull())
-    const ev: Ev =
-      taken.t === 'compacted'
-        ? {
-            t: 'text',
-            text: `[Codex compacted its own context${taken.tokens === undefined ? '' : `, at about ${Math.round(taken.tokens / 1000)}k tokens`}]`,
-            isAside: true,
-          }
-        : taken
+    const ev = await run.pull()
     if (ev.t === 'thinking') {
       enter('thinking')
       yield { kind: 'thinking', index: block, text: ev.text }
-      continue
-    }
-    if (ev.t === 'text' && ev.isClosing === true && said.closing === '' && isDue()) {
-      run.buffered.unshift(taken)
-      if (open !== undefined) block++
-      return yield* toolStep(e, block, callId(e, short, 'checkpoint'), CHECKPOINT, {}, answer, take())
     }
     if (ev.t === 'text') {
-      const isSameBlock = open === 'text'
-      enter('text')
+      if (ev.isClosing === true && said.closing === '' && isDue()) {
+        run.events.unshift(ev)
+        return yield* toolStep(e, nextBlock(), callId(e, 'checkpoint'), CHECKPOINT, {}, answer, take())
+      }
       // Pieces of one message run on; a new message starts a paragraph.
-      const isNewMessage = ev.id === undefined || ev.id !== said.lastText
-      said.lastText = ev.id
-      const text = isSameBlock && isNewMessage && answer !== '' ? `\n\n${ev.text}` : ev.text
+      const isNewMessage = ev.id === undefined || ev.id !== lastText
+      const text = open === 'text' && isNewMessage && answer !== '' ? `\n\n${ev.text}` : ev.text
+      enter('text')
+      lastText = ev.id
       answer += text
       if (ev.isAside !== true) {
         const isNewOwn = ev.id === undefined || ev.id !== said.lastOwn
@@ -154,45 +156,188 @@ export async function* mirror(
         if (ev.isClosing === true) said.closing += isNewOwn && said.closing !== '' ? `\n\n${ev.text}` : ev.text
       }
       yield { kind: 'text', index: block, text }
-      continue
     }
     if (ev.t === 'cmd') {
-      if (open !== undefined) block++
-      const id = callId(e, short, ev.id)
-      const input = {
-        command: ev.command,
-        description: ev.description ?? 'Run by Codex',
-      }
-      run.tools.set(id, ev.id)
-      return yield* toolStep(e, block, id, commandTool, input, answer, take())
+      return yield* row(ev, ev.id, commandTool, { command: ev.command, description: ev.description ?? 'Run by Codex' })
     }
-    if (ev.t === 'cmd_done' && run.background.has(ev.id)) {
-      // A command whose row ended while it ran: its end is a row of its own, answered with this end.
-      if (open !== undefined) block++
-      const id = callId(e, short, `${ev.id}_end`)
-      const input = { command: run.background.get(ev.id) ?? '', description: ENDED_LATER }
+    if (ev.t === 'cmd_done') {
+      // A command whose row ended while it ran: its end is a row of its own.
+      const command = run.background.get(ev.id) ?? ''
       run.background.delete(ev.id)
-      run.tools.set(id, ev.id)
-      run.buffered.unshift(ev)
-      return yield* toolStep(e, block, id, commandTool, input, answer, take())
+      return yield* row(ev, `${ev.id}_end`, commandTool, { command, description: ENDED_LATER })
     }
     if (ev.t === 'edit') {
-      if (open !== undefined) block++
-      const id = callId(e, short, ev.id)
       const { name, input } = editCall(ev)
-      run.edits.set(id, ev)
-      return yield* toolStep(e, block, id, name, input, answer, take())
+      return yield* row(ev, ev.id, name, input)
     }
-    if (ev.t === 'ctool') {
-      if (open !== undefined) block++
-      const id = callId(e, short, `c${run.calls.size}_${String(ev.rpc)}`)
-      run.calls.set(id, ev)
-      const input = { name: ev.name, arguments: ev.args }
-      return yield* toolStep(e, block, id, CLAUDE_TOOL, input, answer, take())
-    }
+    if (ev.t === 'ctool') return yield* row(ev, `c_${String(ev.rpc)}`, CLAUDE_TOOL, { name: ev.name, arguments: ev.args })
     if (ev.t === 'done') {
-      return { ended: true, block: open === undefined ? block : block + 1, answer, own: said.closing !== '' ? said.closing : said.last }
+      return { ended: true, block: nextBlock(), answer, own: said.closing !== '' ? said.closing : said.last }
     }
-    // Anything else (an unawaited command end, a count, a response's start) draws nothing.
   }
+}
+
+/** Settles a native submission once, including a denial or validation error: Codex is told how it went. */
+export async function settle(
+  $: EngineInterface,
+  agent: Agent,
+  relay: Relay,
+  isLetThrough: boolean,
+  why: string,
+): Promise<void> {
+  agent.relay = undefined
+  if (relay.tool === 'StructuredOutput' && isLetThrough) agent.hasResult = true
+  trace($, `${relay.tool}: ${isLetThrough ? 'let through' : `not let through (${why})`}`)
+  const told = {
+    SendMessage: isLetThrough ? 'Sent. Keep working: a reply, if any, arrives as a new user message.' : `Not sent: ${why}`,
+    StructuredOutput: isLetThrough
+      ? 'The workflow result was accepted.'
+      : `The Claude Code session refused this result: ${why}\n\nAddress that, then submit the workflow result again.`,
+  }[relay.tool]
+  await agent.run?.reply(relay.rpc, toolAnswer(told, isLetThrough))
+}
+
+/** The error text of the agent's latest tool result, where it is one. */
+async function lastError($: EngineInterface, agentId: string): Promise<string | undefined> {
+  const rows = await $.session.messages({ agentId }).catch(() => undefined)
+  return Array.isArray(rows) ? rows.at(-1)?.toolResults?.find(result => result.isError)?.text : undefined
+}
+
+/**
+ * One step of a Codex agent, written by the mod: its Codex turn as far as the
+ * next row, or what follows that turn (`agent.after`). A step the engine must
+ * make itself goes to `next` as a local protocol request (model-mock.ts).
+ */
+export async function* agentStep(
+  $: EngineInterface,
+  e: TurnStepInput,
+  next: StreamNext<'turn.step'>,
+  agentId: string,
+  agent: Agent,
+  commandTool: 'Bash' | 'PowerShell',
+): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  const short = agentId.slice(-6)
+  // The tokens of Codex's requests that this step reports: a row's worth, or
+  // on the last row of Codex's turn all that is left.
+  const take = () => takeSpent(agent.spent, ROW_TOKENS)
+  const takeAll = () => takeSpent(agent.spent)
+  const unreported = () => agent.spent.reduce((sum, one) => sum + one.input, 0)
+  // More is unreported than the turn's last row can take beside Codex's closing request.
+  const isDue = () => agent.spent.length > 0 && unreported() + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
+  const mockStep = async function* (request: MockRequest) {
+    mockRequests.set(agentId, request)
+    try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
+    finally { mockRequests.delete(agentId) }
+  }
+  // Workflow schemas are on the model request, not on agent.spawn.
+  // Read the native StructuredOutput schema locally before Codex starts.
+  if (agent.isWorkflow && !agent.isPrepared) return yield* mockStep({ kind: 'prepare' })
+
+  if (agent.run === undefined) {
+    if (agent.after === 'echo' || agent.after === 'deliver') {
+      // A message came while Codex could not take it: Codex goes on with it first.
+      if (untaken(agent).length > 0) agent.after = 'late'
+      // Rows of their own take what is left before Codex's closing message is given.
+      else if (agent.spent.length > 0) return yield* toolStep(e, 0, callId(e, 'checkpoint'), CHECKPOINT, {}, '', take())
+    }
+    if (agent.after === 'echo') {
+      // Codex's closing message alone, as the agent's last words: its result.
+      agent.after = undefined
+      const words = agent.turnReport !== '' || agent.hasResult ? agent.turnReport : NO_REPORT
+      if (words !== '') yield { kind: 'text', index: 0, text: words }
+      return yield* lastStep(e, words, takeAll())
+    }
+    if (agent.after === 'deliver') {
+      agent.after = 'delivered'
+      return yield* mockStep(
+        agent.outputSchema !== undefined
+          ? { kind: 'error', message: NO_RESULT }
+          : { kind: 'call', name: 'SubagentHandback', input: { message: agent.turnReport || NO_REPORT } },
+      )
+    }
+    if (agent.after === 'delivered') {
+      // The closing call did not end the turn: it was refused.
+      agent.after = undefined
+      const why = await lastError($, agentId)
+      return yield* mockStep({
+        kind: 'error',
+        message: `subcodex: Codex's result could not be handed back${why === undefined ? '.' : `: ${why}`}`,
+      })
+    }
+    const isSameTurn = agent.turnId === e.turnId
+    if (!isSameTurn) {
+      agent.turnId = e.turnId
+      agent.hasResult = false
+      agent.isReminded = false
+      agent.after = undefined
+    }
+    const why = agent.after
+    agent.after = undefined
+    const { all, fresh } = await saidTo($, agentId, agent)
+    // Codex is given the reminder, or the hook's output; else messages: those it
+    // has not taken in, and those said since the agent's last reply.
+    const instead = why === 'remind' ? REMIND : why === 'hook' ? hookSaid(agent.hookOutput) : undefined
+    const told = !isSameTurn && fresh.length === 0 ? all.slice(-1) : fresh
+    const pending =
+      instead !== undefined ? [] : why === 'late' ? agent.unsent : merged(isSameTurn ? untaken(agent) : agent.unsent, told)
+    if (why === undefined && isSameTurn && pending.length === 0) {
+      // The engine asks for more in a turn whose result has been given.
+      return yield* mockStep({ kind: 'error', message: "subcodex: this turn of the Codex agent is over, and it has nothing more to say." })
+    }
+    agent.turns++
+    trace(
+      $,
+      `agent ${short}: Codex turn ${agent.turns}${why === undefined ? '' : ` (${why})`}, settings ${JSON.stringify(agent.settings)}, thread ${agent.threadId}`,
+    )
+    agent.run = await startTurn($, agent, agentId, all, pending, instead ?? promptFor(pending))
+  }
+  const run = agent.run
+
+  if (agent.relay !== undefined) {
+    const relay = agent.relay
+    if (!relay.isWritten) {
+      relay.isWritten = true
+      // Auto mode needs a model response for the call; elsewhere the mod writes it.
+      if (agent.mode === 'auto') return yield* mockStep({ kind: 'call', name: relay.tool, input: relay.input })
+      return yield* toolStep(e, 0, callId(e, `x_${String(relay.rpc)}`), relay.tool, relay.input, '', take())
+    }
+    // The call did not reach its tool.call hook (schema validation, a
+    // missing tool): Codex gets the native error, to correct it.
+    await settle($, agent, relay, false, (await lastError($, agentId)) ?? 'the native tool call did not complete')
+  }
+
+  const shown = yield* mirror(e, run, commandTool, take, isDue)
+  if (!('ended' in shown)) return shown
+
+  // The Codex turn is over.
+  agent.run = undefined
+  agent.turnReport = shown.own.trim()
+  trace($, `agent ${short}: Codex turn ${agent.turns} done`)
+  if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
+  agent.after = followUp(agent, shown.answer, agent.spent.length > 1 && unreported() > ROW_TOKENS)
+  if (agent.after === 'remind') agent.isReminded = true
+  // The streamed work stays in this step; what follows takes the next.
+  if (agent.after !== undefined) {
+    return yield* toolStep(e, shown.block, callId(e, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
+  }
+  if (agent.turnReport !== '' || agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
+  yield { kind: 'text', index: shown.block, text: NO_REPORT }
+  return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
+}
+
+/**
+ * What follows a Codex turn that is over, whose last step said `answer`;
+ * undefined where that step can end the agent's turn. `isBehind`: more of
+ * Codex's requests is unreported than one row takes.
+ */
+function followUp(agent: Agent, answer: string, isBehind: boolean): Agent['after'] {
+  // Messages sent during the turn that Codex did not take: it goes on with them.
+  if (untaken(agent).length > 0) return 'late'
+  if (agent.hasResult) return isBehind ? 'echo' : undefined
+  if (agent.outputSchema !== undefined) return agent.isReminded ? 'deliver' : 'remind'
+  // A workflow's agent has no hand-back tool: its last words are its result.
+  if (agent.mode === 'auto' && !agent.isWorkflow) return 'deliver'
+  // Rows of their own take the unreported first; and where the step holds other
+  // lines too, Codex's closing message follows alone.
+  return isBehind || (agent.turnReport !== '' && answer.trim() !== agent.turnReport) ? 'echo' : undefined
 }

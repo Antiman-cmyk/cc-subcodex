@@ -12,8 +12,7 @@ function connOf(lines: Rpc[]) {
   const conn = {
     next: async () => {
       state.reads++
-      const text = pieces.shift()
-      return text === undefined ? { done: true } : { value: { stream: 'stdout', text } }
+      return pieces.shift()
     },
     partial: '',
     held: [] as Rpc[],

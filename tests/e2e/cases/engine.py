@@ -64,6 +64,24 @@ def plain_auto(c: Case):
     no_claude_spend(c, s)
 
 
+def _silent(c: Case, mode: str):
+    c.plain()
+    # Codex's model ends the turn after its command with no message.
+    s = claude(c, [codex_task('Run one command.')], [[run(ONCE)], {'type': 'reasoning', 'summary': []}], mode=mode)
+    c.check(s.report() == 'Codex ended this turn without a closing message.', f'the result says there was no closing message (got {s.report()!r})')
+    no_claude_spend(c, s)
+
+
+@case
+def silent_default(c: Case):
+    _silent(c, 'default')
+
+
+@case
+def silent_auto(c: Case):
+    _silent(c, 'auto')
+
+
 CART = 'function total(items) {\n    const sum = items.reduce(add, 0)\n    item.price = applyDiscount(item.price, this.coupon)\n    return applyDiscount(sum, this.coupon)\n}\n'
 UNDOUBLE = ('*** Begin Patch\n*** Update File: src/cart.js\n@@\n     const sum = items.reduce(add, 0)\n'
             '-    item.price = applyDiscount(item.price, this.coupon)\n     return applyDiscount(sum, this.coupon)\n*** End Patch\n')
@@ -433,6 +451,29 @@ def workflow_hook_default(c: Case):
 @case
 def workflow_hook_auto(c: Case):
     _workflow_hook(c, 'auto')
+
+
+def _workflow_unsubmitted(c: Case, *later):
+    """A workflow whose Codex ends its first turn without submitting the result, then does `later`."""
+    c.plain()
+    main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
+    s = claude(c, main, [answer('It printed hello-from-worker.'), *later], extra=('--allowedTools', 'Workflow'))
+    asked = [str(one['body'].get('input')) for one in s.mocks.asked('openai')]
+    c.check(s.traced('Codex turn 2 (remind)') and 'without submitting the workflow result' in asked[1], 'Codex was asked once more for the result, in another turn')
+    return s
+
+
+@case
+def workflow_reminded(c: Case):
+    s = _workflow_unsubmitted(c, [use('workflow_result', printed='hello-from-worker')], answer('Submitted.'))
+    c.check(len(s.calls('StructuredOutput')) == 1 and 'hello-from-worker' in s.result, 'it submitted the result then, and the workflow returned it')
+
+
+@case
+def workflow_unsubmitted(c: Case):
+    s = _workflow_unsubmitted(c, answer('I have nothing to submit.'))
+    c.check(not s.traced('Codex turn 3') and 'Codex ended without submitting a workflow result.' in s.log, 'without one again, the agent ends with an error, not a third turn')
+    c.check(not s.calls('StructuredOutput'), 'no result is made up')
 
 
 @case

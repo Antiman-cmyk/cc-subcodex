@@ -1,4 +1,4 @@
-import type { EngineInterface, ProcessRunInit, ProcessRunResult } from 'claude-code'
+import type { EngineInterface, ProcessRunResult } from 'claude-code'
 
 import { POSIX } from './posix'
 import { WINDOWS } from './windows'
@@ -8,23 +8,9 @@ import { WINDOWS } from './windows'
 // Linux) or of windows.ts (Windows), taking the same arguments.
 
 /** The mod's host operations. */
-export type Op =
-  | 'serve'
-  | 'leave'
-  | 'look'
-  | 'prune'
-  | 'wipe'
-  | 'remove'
-  | 'sleep'
-  | 'noop'
-  | 'version'
-  | 'find'
+export type Op = 'serve' | 'look' | 'prune' | 'wipe' | 'version' | 'find'
 
-/**
- * An operation's command: its argument vector, and the text written to its
- * stdin where it takes some. An operation with nothing to do on a system has
- * no argument vector, and is not run.
- */
+/** An operation's command: its argument vector, and the text written to its stdin where it takes some. */
 export type HostCommand = { argv: string[]; stdin?: string }
 
 /** One system's commands, by operation. */
@@ -52,16 +38,10 @@ export function hostCommand($: EngineInterface, op: Op, args: readonly string[] 
   return (isWindows($) ? WINDOWS : POSIX)[op](args)
 }
 
-/** Runs an operation; the operation's own stdin, where it has one, is written in place of `init.stdin`. */
-export async function hostRun(
-  $: EngineInterface,
-  op: Op,
-  args: readonly string[] = [],
-  init: ProcessRunInit = {},
-): Promise<ProcessRunResult> {
+/** Runs an operation. */
+export async function hostRun($: EngineInterface, op: Op, args: readonly string[] = []): Promise<ProcessRunResult> {
   const { argv, stdin } = hostCommand($, op, args)
-  if (argv.length === 0) return { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
-  return $.process.run(argv, stdin === undefined ? init : { ...init, stdin })
+  return $.process.run(argv, stdin === undefined ? {} : { stdin })
 }
 
 /** The person's home directory: on Windows their profile folder. */

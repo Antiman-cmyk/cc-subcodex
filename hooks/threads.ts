@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { send } from './app-server'
-import { MESSAGE, RESULT, claudeName } from './bridge'
+import { MESSAGE, RESULT, claudeName, toolAnswer } from './bridge'
 import { findCodex, loginOf } from './codex-home'
 import { aside, subName, type Item } from './events'
 import { trace } from './log'
@@ -64,7 +64,7 @@ export function onSubThread(conn: Conn, thread: string, message: Rpc): void {
 const PASSED_ON = 'Passed on to the agent that delegated this task: its answer, if any, arrives as a new user message.'
 
 /** The answer to a server request this client does not otherwise handle. */
-export function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
+function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
   const method = message.method ?? ''
   if (method === 'mcpServer/elicitation/request') {
     return { result: { action: 'decline', content: null, _meta: null } }
@@ -99,7 +99,7 @@ export async function answerRequest(
     const name = claudeName(message.params?.namespace as string | null | undefined, String(message.params?.tool ?? ''))
     if (!target.isOwn && (name === MESSAGE || name === RESULT)) {
       const text = `Not done: ${name} is for the agent's own thread; a sub-agent reports to the thread that started it.`
-      await send($, conn, { id: message.id, result: { contentItems: [{ type: 'inputText', text }], success: false } })
+      await send($, conn, { id: message.id, result: toolAnswer(text, false) })
       return
     }
     await target.run.push({ t: 'ctool', rpc: message.id, name, args: name === MESSAGE ? { message: String(asked.message ?? '') } : asked })

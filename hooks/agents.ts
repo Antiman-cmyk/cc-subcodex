@@ -1,42 +1,42 @@
 import type { EngineInterface } from 'claude-code'
 
-import { findCodex } from './codex-home'
+import { findCodex, jsonOf } from './codex-home'
 import { AGENTS_DIR, COMPACT_MARK, FAST_TIER, TYPE } from './config'
 import type { Agent, Settings } from './types'
 
 /** This session's Codex agents, by agent id. */
 export const agents = new Map<string, Agent>()
-/** Each agent's type, as looked up. */
-const types = new Map<string, string>()
+/** Whether each agent met so far is a Codex agent. */
+const noted = new Map<string, boolean>()
 
+/** Notes an agent's type, as its spawn gives it. */
 export const noteType = (agentId: string, type: string): void => {
-  types.set(agentId, type)
+  noted.set(agentId, type === TYPE)
 }
 
 /** Lookups of agents the session does not list. */
 const misses = new Map<string, number>()
 
 /**
- * An agent's type: as noted, as the session lists it, else this type where
- * the mod keeps a record of it (a workflow's agents are not listed); empty
- * otherwise. An agent still starting is listed a moment later, so only a
- * third miss is final.
+ * Whether an agent is a Codex agent: as noted, as the session lists it, else
+ * where the mod keeps a record of it (a workflow's agents are not listed). An
+ * agent still starting is listed a moment later, so only a third miss is final.
  */
-export async function typeOf($: EngineInterface, agentId: string): Promise<string> {
-  const known = types.get(agentId)
+export async function isCodexAgent($: EngineInterface, agentId: string | undefined): Promise<boolean> {
+  if (agentId === undefined) return false
+  const known = agents.has(agentId) || noted.get(agentId)
   if (known !== undefined) return known
   const info = (await $.agent.list()).find(agent => agent.id === agentId)
   const path = info === undefined ? await recordPath($, agentId) : undefined
   const isKept = path !== undefined && (await $.fs.exists(path).catch(() => false))
-  const type = info?.type ?? (isKept ? TYPE : undefined)
-  if (type !== undefined) {
-    types.set(agentId, type)
-    return type
+  if (info === undefined && !isKept) {
+    const missed = (misses.get(agentId) ?? 0) + 1
+    misses.set(agentId, missed)
+    if (missed < 3) return false
   }
-  const missed = (misses.get(agentId) ?? 0) + 1
-  misses.set(agentId, missed)
-  if (missed >= 3) types.set(agentId, '')
-  return ''
+  const isCodex = isKept || info?.type === TYPE
+  noted.set(agentId, isCodex)
+  return isCodex
 }
 
 export const newAgent = (
@@ -50,8 +50,7 @@ export const newAgent = (
   caller: undefined,
   task: '',
   run: undefined,
-  closing: undefined,
-  carryOn: undefined,
+  after: undefined,
   hookOutput: '',
   turnId: undefined,
   isReminded: false,
@@ -102,7 +101,7 @@ export async function settingsFor($: EngineInterface, prompt: string): Promise<S
   return {
     model: asked.model ?? defaults.model,
     effort: asked.effort ?? defaults.effort,
-    ...(asked.serviceTier === undefined ? {} : { serviceTier: asked.serviceTier }),
+    serviceTier: asked.serviceTier,
   }
 }
 
@@ -120,17 +119,9 @@ export async function recordPath($: EngineInterface, agentId: string): Promise<s
   return `${home}/${AGENTS_DIR}/${encodeURIComponent(agentId).replace(/\./g, '%2E')}.json`
 }
 
-/** What an agent's record holds. */
-export type AgentRecord = {
-  threadId?: string
-  roots?: string[]
-  settings?: Settings
-  mode?: string
-  cwd?: string
-  caller?: string
-  unsent?: string[]
-  isWorkflow?: boolean
-}
+/** What an agent's record holds of it: what a later session, or a reload, goes on from. */
+const KEPT = ['threadId', 'roots', 'settings', 'mode', 'cwd', 'caller', 'unsent', 'isWorkflow'] as const
+export type AgentRecord = Partial<Pick<Agent, (typeof KEPT)[number]>>
 
 /** Each agent's latest record write, which the next one waits for. */
 const writing = new Map<string, Promise<void>>()
@@ -144,18 +135,7 @@ export async function remember(
   const write = async (): Promise<void> => {
     try {
       const path = await recordPath($, agentId)
-      if (path === undefined) return
-      const record: AgentRecord = {
-        threadId: agent.threadId,
-        roots: agent.roots,
-        settings: agent.settings,
-        mode: agent.mode,
-        cwd: agent.cwd,
-        caller: agent.caller,
-        unsent: agent.unsent,
-        isWorkflow: agent.isWorkflow,
-      }
-      await $.fs.write(path, JSON.stringify(record))
+      if (path !== undefined) await $.fs.write(path, JSON.stringify(Object.fromEntries(KEPT.map(key => [key, agent[key]]))))
     } catch {
     }
   }
@@ -165,12 +145,9 @@ export async function remember(
 }
 
 /** An agent's record, read from its file; undefined if there is none or it cannot be read. */
-export async function recordOf($: EngineInterface, path: string): Promise<AgentRecord | undefined> {
-  try {
-    return JSON.parse(await $.fs.read(path)) as AgentRecord
-  } catch {
-    return undefined
-  }
+export async function recordOf($: EngineInterface, agentId: string): Promise<AgentRecord | undefined> {
+  const path = await recordPath($, agentId)
+  return path === undefined ? undefined : jsonOf<AgentRecord>($, path)
 }
 
 /** An agent's record: kept in memory, else restored from its file. */
@@ -180,19 +157,9 @@ export async function agentOf(
 ): Promise<Agent | undefined> {
   const known = agents.get(agentId)
   if (known !== undefined) return known
-  if ((await typeOf($, agentId)) !== TYPE) return undefined
-  const path = await recordPath($, agentId)
-  const kept = path === undefined ? undefined : await recordOf($, path)
-  const agent = newAgent(
-    kept?.settings ?? (await settingsFor($, '')),
-    kept?.mode,
-    kept?.cwd,
-  )
-  agent.threadId = kept?.threadId
-  agent.roots = kept?.roots ?? []
-  agent.caller = kept?.caller
-  agent.unsent = kept?.unsent ?? []
-  agent.isWorkflow = kept?.isWorkflow ?? false
+  if (!(await isCodexAgent($, agentId))) return undefined
+  const kept = await recordOf($, agentId)
+  const agent: Agent = { ...newAgent(kept?.settings ?? (await settingsFor($, '')), undefined, undefined), ...kept }
   agents.set(agentId, agent)
   return agent
 }
@@ -220,9 +187,9 @@ const isSaid = (text: string): boolean => {
 }
 
 /**
- * What the agent has been told, oldest first: its task and each later message
- * (`all`), and those since its last reply (`fresh`). For an agent whose
- * conversation cannot be read (a workflow's), its task.
+ * What the agent has been told, oldest first, without `@codex` lines: its task
+ * and each later message (`all`), and those since its last reply (`fresh`).
+ * For an agent whose conversation cannot be read (a workflow's), its task.
  */
 export async function saidTo(
   $: EngineInterface,
@@ -235,7 +202,7 @@ export async function saidTo(
     if (!Array.isArray(rows)) return unread
     const replied = rows.map(row => row.role).lastIndexOf('assistant')
     const said = (from: number): string[] =>
-      rows.slice(from).filter(row => row.role === 'user' && isSaid(row.text)).map(row => row.text)
+      rows.slice(from).filter(row => row.role === 'user' && isSaid(row.text)).map(row => readDirective(row.text).rest)
     const all = said(0)
     return all.length > 0 ? { all, fresh: said(replied + 1) } : unread
   } catch {
@@ -246,14 +213,14 @@ export async function saidTo(
 /** Messages Codex has not taken in, other than those its latest turn was given. */
 export const untaken = (agent: Agent): string[] => agent.unsent.filter(text => !agent.given.includes(text))
 
-/** `more` added to `kept`, less any message already there. */
-export function merged(kept: string[], more: string[]): string[] {
+/** `more` added to `kept`, less any already there, as `keyOf` compares them. */
+export function merged(kept: string[], more: string[], keyOf = (one: string): string => one.trim()): string[] {
   const all = [...kept]
-  const seen = new Set(kept.map(text => text.trim()))
-  for (const text of more) {
-    if (seen.has(text.trim())) continue
-    seen.add(text.trim())
-    all.push(text)
+  const seen = new Set(kept.map(keyOf))
+  for (const one of more) {
+    if (seen.has(keyOf(one))) continue
+    seen.add(keyOf(one))
+    all.push(one)
   }
   return all
 }

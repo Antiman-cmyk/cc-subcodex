@@ -10,22 +10,14 @@ import type { Host } from './host'
 // helper ends, however it ends: a pid file held open is a server at work.
 // Links are symbolic links (Developer Mode, or an administrator).
 
-const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
 /** A script in UTF-16LE, base64-encoded: what `pwsh -EncodedCommand` takes. */
 export function encoded(script: string): string {
-  const bytes: number[] = []
+  let bytes = ''
   for (let at = 0; at < script.length; at++) {
     const unit = script.charCodeAt(at)
-    bytes.push(unit & 0xff, unit >> 8)
+    bytes += String.fromCharCode(unit & 0xff, unit >> 8)
   }
-  let text = ''
-  for (let at = 0; at < bytes.length; at += 3) {
-    const [a = 0, b, c] = [bytes[at], bytes[at + 1], bytes[at + 2]]
-    const n = (a << 16) | ((b ?? 0) << 8) | (c ?? 0)
-    text += `${ALPHABET[(n >> 18) & 63]}${ALPHABET[(n >> 12) & 63]}${b === undefined ? '=' : ALPHABET[(n >> 6) & 63]}${c === undefined ? '=' : ALPHABET[n & 63]}`
-  }
-  return text
+  return btoa(bytes)
 }
 
 /** A PowerShell string literal of `text`. */
@@ -37,11 +29,6 @@ const headOf = (args: readonly string[]): string =>
 
 /** PowerShell 7, running the script given to `-EncodedCommand`. */
 const PWSH = ['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']
-
-/** The command that runs `script` in PowerShell 7, with `$a` the array of `args`. */
-export function pwsh(script: string, args: readonly string[] = []): string[] {
-  return [...PWSH, encoded(`${headOf(args)}\n${script}`)]
-}
 
 /** A script that reads a script from stdin, as UTF-8, and runs it. */
 const READ_STDIN = encoded(
@@ -209,16 +196,6 @@ if ([IO.Directory]::Exists($data)) { [IO.Directory]::Delete($data, $true) }
 exit 0
 `
 
-/** Removes the files named on stdin, one per line. */
-const REMOVE = String.raw`
-$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.UTF8Encoding]::new($false))
-foreach ($line in $reader.ReadToEnd().Split([char]10)) {
-  $path = $line.Trim()
-  if ($path -ne '') { try { [IO.File]::Delete($path) } catch {} }
-}
-exit 0
-`
-
 /**
  * Prints where `codex` is: on the PATH Windows gives a new process (the
  * system's, then the person's), else on this process's.
@@ -254,20 +231,12 @@ const piped = (script: string) => (args: readonly string[]) => ({
   stdin: `${headOf(args)}\n${COMMON}${script}`,
 })
 
-/** A short script on the command line, for an operation whose stdin is its data. */
-const inline = (script: string) => (args: readonly string[]) => ({ argv: pwsh(script, args) })
-
 export const WINDOWS: Host = {
   // On stdin up to a NUL, after the shared functions: the rest of its stdin is the server's.
   serve: args => ({ argv: [...PWSH, READ_TO_NUL], stdin: `${headOf(args)}\n${COMMON}${SERVE}\0` }),
-  // A stopped server's pid file goes with its helper.
-  leave: () => ({ argv: [] }),
   look: piped(LOOK),
   prune: piped(PRUNE),
   wipe: piped(WIPE),
-  remove: paths => ({ argv: pwsh(REMOVE), stdin: `${paths.join('\n')}\n` }),
-  sleep: inline('Start-Sleep -Seconds ([int]$a[0])'),
-  noop: inline('exit 0'),
   version: piped(VERSION),
   find: piped(FIND),
 }

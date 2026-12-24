@@ -3,25 +3,21 @@ import type { EngineInterface, Register } from 'claude-code'
 import {
   agentOf,
   agents,
+  isCodexAgent,
   merged,
-  untaken,
   newAgent,
   noteType,
   readDirective,
   recordOf,
-  recordPath,
   remember,
   rowText,
-  saidTo,
   settingsFor,
   tagOf,
-  typeOf,
 } from './agents'
 import { closeConn } from './app-server'
-import { MESSAGE, REMIND, RESULT, runForCodex } from './bridge'
+import { MESSAGE, RESULT, runForCodex, toolAnswer } from './bridge'
 import { findCodex, keepInstructions } from './codex-home'
 import {
-  CALL_PREFIX,
   CHECKPOINT,
   CLAUDE_TOOL,
   COMPACT_MARK,
@@ -29,7 +25,6 @@ import {
   OWN_CALL,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
-  ROW_TOKENS,
   STILL_RUNNING_MS,
   SYNTHETIC,
   TYPE,
@@ -38,42 +33,17 @@ import {
 import { editResult } from './edits'
 import { dropOutput, liveOutput, registerLive } from './live'
 import { trace } from './log'
-import {
-  LOCAL_MODEL,
-  NO_REPORT,
-  NO_RESULT,
-  mockRequests,
-  registerModelMock,
-  type MockRequest,
-} from './model-mock'
-import { callId, lastStep, mirror, takeSpent, toolStep } from './steps'
-import { hookSaid, promptFor, startTurn, steer } from './turn'
-import type { Agent, Ev, Relay, Run } from './types'
+import { mockRequests, registerModelMock } from './model-mock'
+import { agentStep, lastStep, rowPrefix, settle } from './steps'
+import { steer } from './turn'
+import type { Agent, Ev } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
 import { commandTool, isAbsolute, learnSystem } from './host'
 
-// Codex supplies every step. Native communication runs through a local
-// protocol response so the engine retains delivery, permissions and task state.
-
-/** Settle a native submission once, including a denial or validation error. */
-async function settle(
-  $: EngineInterface,
-  agent: Agent,
-  relay: Relay,
-  isLetThrough: boolean,
-  why: string,
-): Promise<void> {
-  agent.relay = undefined
-  if (relay.tool === 'StructuredOutput' && isLetThrough) agent.hasResult = true
-  trace($, `${relay.tool}: ${isLetThrough ? 'let through' : `not let through (${why})`}`)
-  await agent.run?.reply(relay.rpc, relay.answer(isLetThrough, why))
-}
-
-/** The error text of the agent's latest tool result, where it is one. */
-async function lastError($: EngineInterface, agentId: string): Promise<string | undefined> {
-  const rows = await $.session.messages({ agentId }).catch(() => undefined)
-  return Array.isArray(rows) ? rows.at(-1)?.toolResults?.find(result => result.isError)?.text : undefined
-}
+// The mod's hooks. Codex supplies every step of its agents (steps.ts). What an
+// agent says to the session goes through the engine's own tools, which keep
+// delivery, permissions and task state: called by a local model response in
+// auto mode (model-mock.ts), by a step the mod writes in the others.
 
 /**
  * A message for an agent in its turn: kept in its record until Codex takes
@@ -84,40 +54,17 @@ async function hear($: EngineInterface, agentId: string, agent: Agent, text: str
   const conn = agent.conn
   agent.unsent = merged(agent.unsent, [text])
   await remember($, agentId, agent)
-  const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, conn, text, isFramed).catch(() => false))
+  const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, agentId, agent, conn, text, isFramed).catch(() => false))
   trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
-}
-
-/** Whether a call is made inside a Codex agent. */
-async function isInCodex($: EngineInterface, agentId: string | undefined): Promise<boolean> {
-  return agentId !== undefined && (agents.has(agentId) || (await typeOf($, agentId)) === TYPE)
 }
 
 /** The answer to an Edit or Write row: the edit Codex made, never a run of the tool. */
 function editAnswer(agentId: string, toolUseId: string) {
   const run = agents.get(agentId)?.run
-  const edit = run?.edits.get(toolUseId)
-  if (run === undefined || edit === undefined) return { deny: "subcodex: this call mirrors no edit of Codex's." }
-  run.edits.delete(toolUseId)
+  const edit = run?.rows.get(toolUseId)
+  if (run === undefined || edit?.t !== 'edit') return { deny: "subcodex: this call mirrors no edit of Codex's." }
+  run.rows.delete(toolUseId)
   return { result: editResult(edit) as never }
-}
-
-/**
- * The run's next event; undefined once the call is stopped, or its read cut
- * short with it, the event then kept for whoever reads next.
- */
-async function pullUntil(run: Run, signal: AbortSignal): Promise<Ev | undefined> {
-  if (signal.aborted) return undefined
-  const pulled = run.pull(true)
-  let onStop = (): void => undefined
-  const stopped = new Promise<undefined>(resolve => {
-    onStop = () => resolve(undefined)
-    signal.addEventListener('abort', onStop, { once: true })
-  })
-  const ev = await Promise.race([pulled.catch(() => undefined), stopped])
-  signal.removeEventListener('abort', onStop)
-  if (ev === undefined) void pulled.then(late => run.buffered.push(late), () => undefined)
-  return ev
 }
 
 export const register: Register = on => {
@@ -173,7 +120,7 @@ export const register: Register = on => {
           : '') +
         'The agent can be sent a later message: Codex goes on in the same thread.',
       prompt: 'OpenAI Codex performs this task. The subcodex mod supplies its steps and native tool calls locally. No Claude model is needed.',
-      // Command, Edit and Write rows mirror Codex's commands and edits; any other call of them is refused.
+      // Command, Edit and Write rows mirror Codex's commands and edits: the tools never run.
       tools: [commandRow, 'Edit', 'Write', CHECKPOINT, CLAUDE_TOOL, 'SendMessage', 'StructuredOutput'],
       model: SYNTHETIC,
       omitClaudeMd: true,
@@ -227,170 +174,22 @@ export const register: Register = on => {
   // the main agent reads, is as written. Drawing only reads: an agent not in
   // memory is restored by its own turn alone.
   on('ui.render', { component: 'AgentRow', props: { type: TYPE } }, async ($, e, next) => {
-    const path = agents.has(e.props.id) ? undefined : await recordPath($, e.props.id)
-    const agent = agents.get(e.props.id) ?? (path === undefined ? undefined : await recordOf($, path))
+    const agent = agents.get(e.props.id) ?? (await recordOf($, e.props.id))
     const tag = agent?.settings === undefined || agent.isWorkflow === true ? '' : tagOf(agent.settings)
     return next(tag === '' ? e : { ...e, props: { ...e.props, label: `${e.props.label} · ${tag}` } })
   })
 
-  on('turn.step', async function* ($, e, next) {
-    let isOurs = false
+  // The mod writes every step of a Codex agent. Heard for agents alone: the
+  // main loop's responses do not stream through the mod.
+  on('turn.step', { agentId: /./ }, async function* ($, e, next) {
+    const agentId = String(e.agentId)
+    const agent = await agentOf($, agentId)
+    if (agent === undefined) return yield* next(e)
     try {
-      const agentId = e.agentId
-      const agent = agentId === undefined ? undefined : await agentOf($, agentId)
-      if (agentId === undefined || agent === undefined) return yield* next(e)
-      isOurs = true
-      const short = agentId.slice(-6)
-      // The tokens of Codex's requests that the step this hook writes reports:
-      // a row's worth, or on the last row of Codex's turn all that is left.
-      const take = () => takeSpent(agent.spent, ROW_TOKENS)
-      const takeAll = () => takeSpent(agent.spent)
-      const unreported = () => agent.spent.reduce((sum, one) => sum + one.input, 0)
-      // More is unreported than the turn's last row can take beside Codex's closing request.
-      const isDue = () => agent.spent.length > 0 && unreported() + (agent.conn?.contextTokens ?? 0) > ROW_TOKENS
-      // Codex's turn is over, and more is unreported than one row takes.
-      const isBehind = () => agent.spent.length > 1 && unreported() > ROW_TOKENS
-      // A row of its own that takes a row's worth of the unreported.
-      const drain = () => toolStep(e, 0, callId(e, short, 'checkpoint'), CHECKPOINT, {}, '', take())
-      const mockStep = async function* (request: MockRequest) {
-        mockRequests.set(agentId, request)
-        try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
-        finally { mockRequests.delete(agentId) }
-      }
-      // Workflow schemas are on the model request, not on agent.spawn.
-      // Read the native StructuredOutput schema locally before Codex starts.
-      if (agent.isWorkflow && !agent.isPrepared) return yield* mockStep({ kind: 'prepare' })
-
-      if (agent.run === undefined) {
-        // A message came while Codex could not take it: Codex goes on with it first.
-        if (untaken(agent).length > 0 && (agent.closing === 'echo' || agent.closing === 'deliver')) {
-          agent.closing = undefined
-          agent.carryOn = 'late'
-        }
-        // Codex's turn is over: rows of their own take what is left before its closing message is given.
-        if ((agent.closing === 'echo' || agent.closing === 'deliver') && agent.spent.length > 0) return yield* drain()
-        if (agent.closing === 'echo') {
-          // Codex's closing message alone, as the agent's last words: its result.
-          agent.closing = undefined
-          const words = agent.turnReport !== '' || agent.hasResult ? agent.turnReport : NO_REPORT
-          if (words !== '') yield { kind: 'text', index: 0, text: words }
-          return yield* lastStep(e, words, takeAll())
-        }
-        if (agent.closing === 'deliver') {
-          agent.closing = 'delivered'
-          return yield* mockStep(
-            agent.outputSchema !== undefined
-              ? { kind: 'error', message: NO_RESULT }
-              : { kind: 'call', name: 'SubagentHandback', input: { message: agent.turnReport || NO_REPORT } },
-          )
-        }
-        if (agent.closing === 'delivered') {
-          // The closing call did not end the turn: it was refused.
-          agent.closing = undefined
-          const why = await lastError($, agentId)
-          return yield* mockStep({
-            kind: 'error',
-            message: `subcodex: Codex's result could not be handed back${why === undefined ? '.' : `: ${why}`}`,
-          })
-        }
-        const isSameTurn = agent.turnId === e.turnId
-        if (!isSameTurn) {
-          agent.turnId = e.turnId
-          agent.hasResult = false
-          agent.isReminded = false
-          agent.carryOn = undefined
-        }
-        const carryOn = agent.carryOn
-        agent.carryOn = undefined
-        const said = await saidTo($, agentId, agent)
-        const all = said.all.map(text => readDirective(text).rest)
-        // What Codex is given: messages it has not taken in, and those said since the agent's last reply.
-        const told = !isSameTurn && said.fresh.length === 0 ? said.all.slice(-1) : said.fresh
-        const pending =
-          carryOn === 'remind' || carryOn === 'hook'
-            ? []
-            : carryOn === 'late'
-              ? agent.unsent
-              : merged(isSameTurn ? untaken(agent) : agent.unsent, told.map(text => readDirective(text).rest))
-        if (carryOn === undefined && isSameTurn && pending.length === 0) {
-          // The engine asks for more in a turn whose result has been given.
-          return yield* mockStep({ kind: 'error', message: "subcodex: this turn of the Codex agent is over, and it has nothing more to say." })
-        }
-        const prompt =
-          carryOn === 'remind'
-            ? REMIND
-            : carryOn === 'hook'
-              ? hookSaid(agent.hookOutput)
-              : promptFor(pending)
-        agent.turns++
-        trace(
-          $,
-          `agent ${short}: Codex turn ${agent.turns}${carryOn === undefined ? '' : ` (${carryOn})`}, settings ${JSON.stringify(agent.settings)}, thread ${agent.threadId}`,
-        )
-        agent.run = await startTurn($, agent, agentId, all, pending, prompt)
-      }
-      const run = agent.run
-
-      if (agent.relay !== undefined) {
-        const relay = agent.relay
-        if (!relay.isWritten) {
-          relay.isWritten = true
-          // Auto mode needs a model response for the call; elsewhere the mod writes it.
-          if (agent.mode === 'auto') return yield* mockStep({ kind: 'call', name: relay.tool, input: relay.input })
-          return yield* toolStep(e, 0, callId(e, short, `x_${String(relay.rpc)}`), relay.tool, relay.input, '', take())
-        }
-        // The call did not reach its tool.call hook (schema validation, a
-        // missing tool): Codex gets the native error, to correct it.
-        await settle($, agent, relay, false, (await lastError($, agentId)) ?? 'the native tool call did not complete')
-      }
-
-      const shown = yield* mirror(e, short, run, commandRow, take, isDue)
-      if (!('ended' in shown)) return shown
-
-      // The Codex turn is over.
-      agent.run = undefined
-      agent.turnReport = shown.own.trim()
-      trace($, `agent ${short}: Codex turn ${agent.turns} done`)
-      if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
-      // The streamed work stays in this step; what follows takes the next.
-      const checkpoint = () =>
-        toolStep(e, shown.block, callId(e, short, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
-      // Messages sent during the turn that Codex did not take: it goes on with them.
-      if (untaken(agent).length > 0) {
-        agent.carryOn = 'late'
-        return yield* checkpoint()
-      }
-      if (agent.outputSchema !== undefined && !agent.hasResult) {
-        if (!agent.isReminded) {
-          agent.isReminded = true
-          agent.carryOn = 'remind'
-          return yield* checkpoint()
-        }
-        agent.closing = 'deliver'
-        return yield* checkpoint()
-      }
-      // A workflow's agent has no hand-back tool: its last words are its result.
-      if (!agent.hasResult && agent.mode === 'auto' && !agent.isWorkflow) {
-        agent.closing = 'deliver'
-        return yield* checkpoint()
-      }
-      // More is left than the last row takes: rows of their own take it first.
-      if (isBehind()) {
-        agent.closing = 'echo'
-        return yield* checkpoint()
-      }
-      if (agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
-      if (agent.turnReport === '') {
-        yield { kind: 'text', index: shown.block, text: NO_REPORT }
-        return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
-      }
-      if (shown.answer.trim() === agent.turnReport) return yield* lastStep(e, shown.answer, takeAll())
-      // The step holds other lines too: Codex's closing message follows alone.
-      agent.closing = 'echo'
-      return yield* checkpoint()
+      return yield* agentStep($, e, next, agentId, agent, commandRow)
     } catch (error) {
-      // A stopped agent: every engine call fails from then on.
-      if (isOurs && next.signal.aborted) return yield* lastStep(e, '')
+      // A stopped agent: engine calls fail from then on.
+      if (next.signal.aborted) return yield* lastStep(e, '')
       throw error
     }
   })
@@ -415,61 +214,30 @@ export const register: Register = on => {
   on('tool.call', { tool: CLAUDE_TOOL }, async ($, e) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     const run = agent?.run
-    const asked = run?.calls.get(e.tool_use_id)
-    if (agent === undefined || run === undefined || asked === undefined) {
+    const asked = run?.rows.get(e.tool_use_id)
+    if (agent === undefined || run === undefined || asked?.t !== 'ctool') {
       return { deny: 'subcodex: only the mod raises this, for something Codex asked.' }
     }
-    run.calls.delete(e.tool_use_id)
+    run.rows.delete(e.tool_use_id)
     const { rpc, name, args } = asked
     if (name === RESULT && agent.outputSchema !== undefined) {
-      agent.relay = {
-        rpc,
-        tool: 'StructuredOutput',
-        input: args,
-        isWritten: false,
-        answer: (ok, why) => ({
-          contentItems: [{
-            type: 'inputText',
-            text: ok ? 'The workflow result was accepted.' : `The Claude Code session refused this result: ${why}\n\nAddress that, then submit the workflow result again.`,
-          }],
-          success: ok,
-        }),
-      }
+      agent.relay = { rpc, tool: 'StructuredOutput', input: args, isWritten: false }
       return { result: 'Codex submitted its workflow result for native validation.' }
     }
     if (name === MESSAGE) {
       const message = String(args.message ?? '').trim()
       if (message === '') {
-        await run.reply(rpc, { contentItems: [{ type: 'inputText', text: 'Not sent: the message is empty.' }], success: false })
+        await run.reply(rpc, toolAnswer('Not sent: the message is empty.', false))
         return { result: 'Codex asked to send an empty message; nothing was sent.' }
       }
-      const to = agent.caller ?? 'main'
-      agent.relay = {
-        rpc,
-        tool: 'SendMessage',
-        input: { to, summary: 'Message from Codex', message },
-        answer: (isSent, why) => ({
-          contentItems: [
-            {
-              type: 'inputText',
-              text: isSent ? 'Sent. Keep working: a reply, if any, arrives as a new user message.' : `Not sent: ${why}`,
-            },
-          ],
-          success: isSent,
-        }),
-        isWritten: false,
-      }
-      return {
-        result: 'Codex queued a message to its caller; the next native call delivers it.',
-      }
+      const input = { to: agent.caller ?? 'main', summary: 'Message from Codex', message }
+      agent.relay = { rpc, tool: 'SendMessage', input, isWritten: false }
+      return { result: 'Codex queued a message to its caller; the next native call delivers it.' }
     }
     // Run as asked.
     const { text, images, isDone } = await runForCodex($, name, args)
     trace($, `claude tool ${name}: ${isDone ? 'ok' : 'failed'}, ${text.length} chars, ${images.length} images`)
-    await run.reply(rpc, {
-      contentItems: [{ type: 'inputText', text }, ...images.map(imageUrl => ({ type: 'inputImage', imageUrl }))],
-      success: isDone,
-    })
+    await run.reply(rpc, toolAnswer(text, isDone, images))
     return { result: images.length === 0 ? text : `${text}\n[${images.length === 1 ? 'An image' : `${images.length} images`} went to Codex with this result]` }
   })
 
@@ -526,8 +294,7 @@ export const register: Register = on => {
     const agent = agents.get(e.agent_id)
     if (agent?.turnId === undefined || agent.outputSchema !== undefined || decided.block === undefined) return decided
     trace($, `agent ${e.agent_id.slice(-6)}: a SubagentStop hook kept it from ending`)
-    agent.closing = undefined
-    agent.carryOn = 'hook'
+    agent.after = 'hook'
     agent.hookOutput = decided.block
     return decided
   })
@@ -535,11 +302,9 @@ export const register: Register = on => {
   // Compacts a Codex agent's context without a model: one line in place of
   // its rows. The saved transcript is whole; Codex compacts its own context.
   on('session.compact', async ($, e, next) => {
-    const id = e.agentId
-    if (id === undefined) return next(e)
-    if (!agents.has(id) && (await typeOf($, id)) !== TYPE) return next(e)
+    if (!(await isCodexAgent($, e.agentId))) return next(e)
     if (e.trigger === 'precompute') return { skip: 'subcodex cuts a Codex agent\'s context when it is due' }
-    trace($, `agent ${id.slice(-6)}: context cut down, ${e.messages.length} rows to 1`)
+    trace($, `agent ${String(e.agentId).slice(-6)}: context cut down, ${e.messages.length} rows to 1`)
     const text = `${COMPACT_MARK} The earlier rows of this agent's transcript are left out of this context. They were Codex at work: what it said, the commands it ran and their output. Codex itself still has all of it, and the saved transcript is whole. Nothing is asked of you by this line.`
     return { messages: [{ role: 'user', text, toolUses: [] }] }
   })
@@ -554,8 +319,7 @@ export const register: Register = on => {
       agent.run = undefined
       agent.relay = undefined
       mockRequests.delete(String(e.agentId))
-      agent.closing = undefined
-      agent.carryOn = undefined
+      agent.after = undefined
       agent.hookOutput = ''
       agent.turnId = undefined
       agent.received = []
@@ -564,7 +328,7 @@ export const register: Register = on => {
         `agent ${String(e.agentId).slice(-6)}: turn over (${e.reason})${isMidTurn ? ', Codex interrupted' : ''}`,
       )
       await keepLimits($, agent.limits).catch(() => undefined)
-      await dropOutput($, `${CALL_PREFIX}${String(e.agentId).slice(-6)}_`).catch(() => undefined)
+      await dropOutput($, rowPrefix(e.agentId)).catch(() => undefined)
       if (conn !== undefined) await closeConn($, conn, isMidTurn)
     }
     return next(e)
@@ -572,7 +336,7 @@ export const register: Register = on => {
 
   // Edit and Write rows show edits Codex has made: the tools never run.
   on('tool.call', { tool: /^(Edit|Write)$/, tool_use_id: OWN_CALL }, async ($, e, next) =>
-    (await isInCodex($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
+    (await isCodexAgent($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
   ).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
   )
@@ -587,87 +351,60 @@ export const register: Register = on => {
 }
 
 /**
- * Whether an event comes from a new response of Codex's model (its reasoning,
- * or its own message, which has an item id): Codex no longer waits on the tool
- * calls before it.
- */
-const isResponse = (ev: Ev): boolean =>
-  ev.t === 'responding' || ev.t === 'thinking' || (ev.t === 'text' && ev.isAside !== true && ev.id !== undefined)
-
-/**
  * The answer to a command row: the output of the command Codex ran, never a
  * run of the tool; undefined for a call outside a Codex agent.
  */
 export async function commandAnswer(
   $: EngineInterface,
-  e: { agentId?: string; tool_use_id: string; command?: unknown },
+  e: { agentId?: string; tool_use_id: string },
   signal: AbortSignal,
 ): Promise<{ deny: string } | { result: { stdout: string; stderr: string; interrupted: boolean } } | undefined> {
-  if (!(await isInCodex($, e.agentId))) return undefined
+  if (!(await isCodexAgent($, e.agentId))) return undefined
   const run = agents.get(String(e.agentId))?.run
-  const itemId = run?.tools.get(e.tool_use_id)
-  if (run === undefined || itemId === undefined) {
+  const shown = run?.rows.get(e.tool_use_id)
+  if (run === undefined || (shown?.t !== 'cmd' && shown?.t !== 'cmd_done')) {
     return { deny: 'subcodex: this call mirrors no Codex command.' }
   }
-  // The row keeps its command until the end, for the output drawn under it while it runs.
-  const ended = async <T>(answer: T): Promise<T> => {
-    run.tools.delete(e.tool_use_id)
+  // The row stays in `run.rows` until it is answered, for the output drawn under it while its command runs.
+  const answer = async (stdout: string, stderr: string, interrupted = false) => {
+    run.rows.delete(e.tool_use_id)
     await dropOutput($, e.tool_use_id).catch(() => undefined)
-    return answer
+    return { result: { stdout, stderr, interrupted } }
   }
-  const outputOf = (ev: Extract<Ev, { t: 'cmd_done' }>) => ({
-    result: {
-      stdout:
-        ev.output.length > ROW_OUTPUT_HEAD + ROW_OUTPUT_TAIL
-          ? `${ev.output.slice(0, ROW_OUTPUT_HEAD)}\n[... ${ev.output.length - ROW_OUTPUT_HEAD - ROW_OUTPUT_TAIL} characters left out here, which Codex has ...]\n${ev.output.slice(-ROW_OUTPUT_TAIL)}`
-          : ev.output,
-      stderr: ev.exitCode !== null && ev.exitCode !== 0 ? `Exit code ${ev.exitCode}` : '',
-      interrupted: false,
-    },
-  })
-  // Commands run side by side: the end may already have been read.
-  const at = run.buffered.findIndex(ev => ev.t === 'cmd_done' && ev.id === itemId)
-  const kept = at < 0 ? undefined : run.buffered.splice(at, 1)[0]
-  if (kept?.t === 'cmd_done') return ended(outputOf(kept))
-  // A command still running once Codex goes on with other work, or after STILL_RUNNING_MS, is
-  // answered as running, with its output so far; Codex keeps it running, and its end is a row of its own.
+  const ended = ({ output, exitCode }: Extract<Ev, { t: 'cmd_done' }>) => {
+    const left = output.length - ROW_OUTPUT_HEAD - ROW_OUTPUT_TAIL
+    return answer(
+      left > 0 ? `${output.slice(0, ROW_OUTPUT_HEAD)}\n[... ${left} characters left out here, which Codex has ...]\n${output.slice(-ROW_OUTPUT_TAIL)}` : output,
+      exitCode !== null && exitCode !== 0 ? `Exit code ${exitCode}` : '',
+    )
+  }
+  if (shown.t === 'cmd_done') return ended(shown)
+  // Answered as running, with its output so far; Codex keeps the command running, and its end is a row of its own.
   const running = async (note: string) => {
-    run.background.set(itemId, String(e.command ?? ''))
-    const output = await liveOutput($, e.tool_use_id).catch(() => '')
-    return ended({ result: { stdout: output, stderr: `Still running${note}. A later row shows how it ended.`, interrupted: false } })
+    run.background.set(shown.id, shown.command)
+    return answer(await liveOutput($, e.tool_use_id).catch(() => ''), `Still running${note}. A later row shows how it ended.`)
   }
-  const waiting = new AbortController()
-  let isLong = false
-  const stop = (): void => waiting.abort()
-  if (signal.aborted) stop()
-  signal.addEventListener('abort', stop, { once: true })
-  const timer = $.clock.after(STILL_RUNNING_MS, () => {
-    isLong = true
-    stop()
+  const responses = run.responses
+  const long = new AbortController()
+  const timer = $.clock.after(STILL_RUNNING_MS, () => long.abort())
+  const woken = new Promise<boolean>(resolve => {
+    AbortSignal.any([signal, long.signal]).addEventListener('abort', () => resolve(true), { once: true })
   })
   try {
-    for (;;) {
-      const ev = await pullUntil(run, waiting.signal)
-      if (ev === undefined && isLong && !signal.aborted) {
-        return running(` after ${STILL_RUNNING_MS / 60_000} minutes; Codex goes on with it`)
+    // Each message read may bring what the row waits for; the events it brings are for the steps after this row.
+    for (let isRead = true; ; isRead = await Promise.race([run.readOn(), woken])) {
+      const end = run.ends.get(shown.id)
+      if (end !== undefined) {
+        run.ends.delete(shown.id)
+        return ended(end)
       }
+      if (long.signal.aborted && !signal.aborted) return running(` after ${STILL_RUNNING_MS / 60_000} minutes; Codex goes on with it`)
       // The agent was stopped: its turn's end closes Codex.
-      if (ev === undefined) return ended({ result: { stdout: '', stderr: 'Stopped.', interrupted: true } })
-      if (ev.t === 'cmd_done' && ev.id === itemId) return ended(outputOf(ev))
-      run.buffered.push(ev)
-      if (ev.t === 'done') {
-        return ended({
-          result: {
-            stdout: '',
-            stderr: 'Codex ended before this command reported its output.',
-            interrupted: true,
-          },
-        })
-      }
-      if (isResponse(ev)) return running(': Codex went on with other work while it runs')
+      if (signal.aborted || !isRead) return answer('', 'Stopped.', true)
+      if (run.isOver) return answer('', 'Codex ended before this command reported its output.', true)
+      if (run.responses > responses) return running(': Codex went on with other work while it runs')
     }
   } finally {
     timer.cancel()
-    signal.removeEventListener('abort', stop)
   }
 }

@@ -122,7 +122,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 |---|---|
 | `model` and `effort` set on the Agent tool or in a workflow script | Not supported; use the prompt's first line |
 | Thinking | Shown live, not kept in the transcript |
-| Live command output | The latest lines, under the running row; the whole output when the command ends |
+| Live command output | The latest lines, under the running row; the output, held to its start and end, when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
 | The desktop app's Model field | The agent runs on `<model>-subcodex`, the Codex model so named; the model and effort are also on the agent's row among the background tasks |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
@@ -143,11 +143,11 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 
 | File | Content |
 |---|---|
-| `hooks/register.ts` | Hook entry point; the agent's context compaction without a model |
-| `hooks/steps.ts` | Writes Codex's events as steps of the agent, with the tokens of Codex's requests |
-| `hooks/turn.ts` | A Codex turn: open or resume the thread, start the turn, read events, answer server requests |
+| `hooks/register.ts` | Hook entry point; the answers to command and edit rows; the agent's context compaction without a model |
+| `hooks/steps.ts` | The agent's steps: Codex's events written as rows, with the tokens of Codex's requests, and what follows a Codex turn |
+| `hooks/turn.ts` | A Codex turn: open or resume the thread, start the turn, take the server's messages, pass messages into it |
 | `hooks/threads.ts` | Codex's own sub-agents: the lines about them; server requests and their answers |
-| `hooks/runs.ts` | The events one agent's transcript reads, in order |
+| `hooks/runs.ts` | The events one agent's transcript reads, in order, and what its command rows wait for |
 | `hooks/app-server.ts` | Start app-server, send and receive, log in, stop |
 | `hooks/events.ts` | Maps app-server notifications to events |
 | `hooks/agents.ts` | Agent state, settings and persistence |
@@ -203,7 +203,7 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `mocks.py` | The scripted model APIs, and helpers that write Codex's and the main session's steps |
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
-| `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, local hand-backs, follow-ups, a `SubagentStop` hook that keeps the agent from ending, a `PreToolUse` hook that refuses a workflow result, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
+| `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, a turn without a closing message, local hand-backs, follow-ups, a `SubagentStop` hook that keeps the agent from ending, a `PreToolUse` hook that refuses a workflow result, a workflow result Codex is asked for again, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
 | `cases/codex.py` | A fix and the tokens it reports, action lines, context given to Codex (the session's, also to an agent working in a worktree or the `@codex` line's `cwd`), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check, Fast mode from the `@codex` line (a sub-agent's requests too), persistent effort, the tools Codex offers each model of its catalog against those the mod was checked with |
 | `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the `@codex` line's `cwd` |
 | `cases/messages.py` | Messages between Codex and its caller, each way |

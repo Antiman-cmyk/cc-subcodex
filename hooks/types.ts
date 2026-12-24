@@ -7,9 +7,9 @@ export type Ev =
   // it compacted its context): shown, but not Codex's own words. `isClosing`
   // marks the message Codex itself calls its final answer, apart from what it
   // says along the way. `once` is the key of a line shown once per server (a
-  // warning every thread of it gives).
+  // warning every thread of it gives, a usage limit nearly used up).
   | { t: 'text'; text: string; id?: string; isAside?: boolean; isClosing?: boolean; once?: string }
-  | { t: 'thinking'; text: string; id?: string }
+  | { t: 'thinking'; text: string }
   // A command line, whole, as Codex ran it; `description` is what Codex
   // made of it (`Read notes.txt`), where it could tell.
   | { t: 'cmd'; id: string; command: string; description?: string }
@@ -22,15 +22,9 @@ export type Ev =
   // a message to the agent's caller. `rpc` is the request to answer; a message
   // Codex sent without a request has none.
   | { t: 'ctool'; rpc?: number | string; name: string; args: Record<string, unknown> }
-  // Codex compacted its own context, which had reached so many tokens.
-  | { t: 'compacted'; tokens?: number }
   // Codex's model began a response (its reasoning started): Codex is no
   // longer waiting on the tool calls before it. Not shown.
   | { t: 'responding' }
-  // Codex's latest request to its model: the tokens its context held, and what it used.
-  | { t: 'usage'; tokens: number; used: Tokens }
-  // How much of the person's Codex usage limits is used. Counted, not shown.
-  | { t: 'limits'; limits: Limit[] }
   | { t: 'done' }
 
 /** One usage limit of the person's Codex account: a window of time, and how much of it is used. */
@@ -46,35 +40,37 @@ export type Limit = {
 
 /** One Codex turn in flight, as the agent's transcript shows it. */
 export type Run = {
+  /** The events no step has shown yet, in order; steps alone take them (`pull`). */
+  events: Ev[]
+  /** Takes the next event, reading the server on until there is one. */
+  pull: () => Promise<Ev>
   /**
-   * The next event. `isCuttable`: a read cut short with the reader's hook
-   * rejects, and the run goes on; otherwise it ends the run.
+   * Reads the server on by one message, for a row that waits for its command;
+   * false where the read was cut short with the row's hook.
    */
-  pull: (isCuttable?: boolean) => Promise<Ev>
-  /** Adds an event of the turn's, for the next pull. */
+  readOn: () => Promise<boolean>
+  /** Adds an event of the turn's. */
   push: (ev: Ev) => Promise<void>
-  /** True once the turn's end is pushed, or the server has ended. */
-  isOver: () => boolean
-  /** Ends the run where its turn will say no more. */
-  end: () => void
-  /** Events a `tool.call` hook read past while it waited for its command. */
-  buffered: Ev[]
-  /** tool_use_id of a mirrored command row -> the Codex item it mirrors. */
-  tools: Map<string, string>
+  /** Says why the turn goes no further, and ends it. */
+  fail: (text: string) => Promise<void>
+  /** True once the turn's end has come, or the server's. */
+  isOver: boolean
+  /** tool_use_id of a row not answered yet -> what it shows. */
+  rows: Map<string, Ev>
+  /** How many times Codex's model was heard in a response: once more, and Codex waits on no earlier command. */
+  responses: number
+  /** Codex item -> how its command ended, until the command's row shows it. */
+  ends: Map<string, Extract<Ev, { t: 'cmd_done' }>>
   /** Codex item -> command line, of commands whose row ended while they ran: their end is a row of its own. */
   background: Map<string, string>
-  /** tool_use_id of a mirrored Edit or Write call -> the edit it shows. */
-  edits: Map<string, Extract<Ev, { t: 'edit' }>>
-  /** tool_use_id of a row made for something Codex asked of the session -> what it asked. */
-  calls: Map<string, Extract<Ev, { t: 'ctool' }>>
   /** Answers something Codex asked (`rpc`); nothing where it asked nothing. */
   reply: (rpc: number | string | undefined, result: Record<string, unknown>) => Promise<void>
   /**
    * What the thread has said so far, across the turn's steps: its final
    * answer (`closing`), and its latest message (`last`, with `lastOwn` the
-   * message's id); `lastText` is the id of the latest text in the transcript.
+   * message's id).
    */
-  said: { closing: string; last: string; lastOwn: string | undefined; lastText: string | undefined }
+  said: { closing: string; last: string; lastOwn: string | undefined }
 }
 
 /** One of Codex's own sub-agents, by the thread it runs in: the name shown (its path below Codex's own) and whether it runs. */
@@ -99,12 +95,10 @@ export type Rpc = {
 
 /** A running app-server, held open by the engine on its stdin and output. */
 export type Conn = {
-  /** The person's home directory. */
-  home: string
   /** The server's child, once it has started. */
   child: Child | undefined
-  /** The next piece of the server's output; `done` once it has ended. */
-  next: () => Promise<{ done?: boolean; value?: { stream: string; text: string } }>
+  /** The next piece of the server's output; undefined once it has ended. */
+  next: () => Promise<string | undefined>
   /** The file that names the server's process while it runs. */
   pidFile: string
   /** Output read so far that ends mid-line. */
@@ -114,7 +108,7 @@ export type Conn = {
   /** The read of the server's output in flight, which every reader waits for. */
   reading: Promise<boolean> | undefined
   /** Requests waiting for their response, by id. */
-  waiting: Map<number | string, (response: Rpc) => void>
+  waiting: Map<number | string, (response: Rpc) => void | Promise<void>>
   /** What takes the server's messages: the route of the agent's Codex turn in flight or last, once its thread is open. */
   route: ((message: Rpc) => Promise<void>) | undefined
   /** The keys of the lines already shown once (`Ev` `once`). */
@@ -127,10 +121,6 @@ export type Conn = {
   roots: { base: string[]; now: string[] } | undefined
   /** How many tokens Codex's own context held at its last request, as it reports. */
   contextTokens: number | undefined
-  /** The usage limits this server has already said are nearly used up. */
-  warned: Set<string>
-  /** Messages passed on to Codex's turn, by request id, until Codex takes them. */
-  steers: Map<number, string>
   /** False when the server never answered its greeting. */
   isUp: boolean
   /** False when the server could not be logged in. */
@@ -163,21 +153,18 @@ export type Agent = {
   /** The Codex turn in flight, if one is. */
   run: Run | undefined
   /**
-   * What the next step does after a Codex turn has ended: `echo` repeats
-   * Codex's closing message alone, as the agent's result; `deliver` makes the
-   * native closing call; `delivered` means that call did not end the turn.
+   * What the next step does after a Codex turn has ended. It closes the agent's
+   * turn: `echo` repeats Codex's closing message alone, as the agent's result;
+   * `deliver` makes the native closing call; `delivered` means that call did
+   * not end the turn. Or it starts another Codex turn: for messages sent as the
+   * last one ended, which Codex has not taken in (`late`), to remind it to
+   * submit the workflow result (`remind`), or as a SubagentStop hook kept the
+   * agent from ending (`hook`, `hookOutput`).
    */
-  closing: 'echo' | 'deliver' | 'delivered' | undefined
-  /**
-   * Why the next step starts another Codex turn in the same agent turn:
-   * messages sent as the last one ended, which Codex has not taken in
-   * (`late`), a reminder to submit the workflow result (`remind`), or a
-   * SubagentStop hook that kept the agent from ending (`hook`, `hookOutput`).
-   */
-  carryOn: 'late' | 'remind' | 'hook' | undefined
+  after: 'echo' | 'deliver' | 'delivered' | 'late' | 'remind' | 'hook' | undefined
   /** The output of the SubagentStop hook that last kept the agent from ending. */
   hookOutput: string
-  /** The agent turn (`turnId`) the mod last worked in. */
+  /** The agent turn under way (`turnId`); undefined between turns. */
   turnId: string | undefined
   /** True once Codex has been reminded, in this agent turn, to submit the workflow result. */
   isReminded: boolean
@@ -221,7 +208,6 @@ export type Relay = {
   rpc: number | string | undefined
   tool: 'SendMessage' | 'StructuredOutput'
   input: Record<string, unknown>
-  answer: (isLetThrough: boolean, why: string) => Record<string, unknown>
   isWritten: boolean
 }
 

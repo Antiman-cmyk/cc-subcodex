@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { agents, recordOf } from './agents'
-import { findCodex, loginOf, unmadeNote } from './codex-home'
+import { agents, type AgentRecord } from './agents'
+import { findCodex, jsonOf, loginOf, unmadeNote } from './codex-home'
 import { AGENTS_DIR, DATA_DIR, OWN_CODEX_HOME, PLUGIN } from './config'
 import { HOST_MISSING, codexSearch, hostRun, isAbsolute, type Op } from './host'
 import { limitKey, limitText } from './usage'
@@ -78,11 +78,9 @@ async function forget($: EngineInterface, home: string, left: string): Promise<n
   for (const entry of await $.fs.list(folder).catch(() => [])) {
     if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
     const path = `${folder}/${entry.name}`
-    if (!has((await recordOf($, path))?.threadId)) gone.push(path)
+    if (!has((await jsonOf<AgentRecord>($, path))?.threadId)) gone.push(path)
   }
-  for (let at = 0; at < gone.length; at += 200) {
-    await hostRun($, 'remove', gone.slice(at, at + 200))
-  }
+  for (const path of gone) await $.fs.remove(path).catch(() => undefined)
   for (const agent of agents.values()) {
     if (!has(agent.threadId)) agent.threadId = undefined
   }

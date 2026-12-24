@@ -42,26 +42,24 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
   return found
 }
 
+/** A JSON file's value; undefined where there is none, or it cannot be read. */
+export async function jsonOf<T>($: EngineInterface, path: string): Promise<T | undefined> {
+  try {
+    return JSON.parse(await $.fs.read(path)) as T
+  } catch {
+    return undefined
+  }
+}
+
 /** The person's Codex login (access token and account), read for a server; never stored or logged. */
 export async function loginOf(
   $: EngineInterface,
   home: string,
-): Promise<
-  | { accessToken: string; chatgptAccountId: string; chatgptPlanType: null }
-  | undefined
-> {
-  try {
-    const auth = JSON.parse(await $.fs.read(`${home}/${OWN_CODEX_HOME}/auth.json`)) as {
-      tokens?: { access_token?: string; account_id?: string }
-    }
-    const accessToken = auth.tokens?.access_token
-    const chatgptAccountId = auth.tokens?.account_id
-    return accessToken === undefined || chatgptAccountId === undefined
-      ? undefined
-      : { accessToken, chatgptAccountId, chatgptPlanType: null }
-  } catch {
-    return undefined
-  }
+): Promise<{ accessToken: string; chatgptAccountId: string; chatgptPlanType: null } | undefined> {
+  const auth = await jsonOf<{ tokens?: { access_token?: string; account_id?: string } }>($, `${home}/${OWN_CODEX_HOME}/auth.json`)
+  const accessToken = auth?.tokens?.access_token
+  const chatgptAccountId = auth?.tokens?.account_id
+  return accessToken === undefined || chatgptAccountId === undefined ? undefined : { accessToken, chatgptAccountId, chatgptPlanType: null }
 }
 
 /** How many more brackets and braces a line opens than it closes, outside strings and comments. */
@@ -274,12 +272,8 @@ async function projectOf($: EngineInterface): Promise<string> {
 async function pluginSwitches($: EngineInterface, home: string, project: string): Promise<Record<string, boolean>> {
   const switches: Record<string, boolean> = {}
   for (const path of [`${home}/.claude/settings.json`, `${project}/.claude/settings.json`, `${project}/.claude/settings.local.json`]) {
-    try {
-      const settings = JSON.parse(await $.fs.read(path)) as { enabledPlugins?: Record<string, unknown> }
-      for (const [name, isOn] of Object.entries(settings.enabledPlugins ?? {})) switches[name] = isOn !== false
-    } catch {
-      // No such settings, or none readable.
-    }
+    const settings = await jsonOf<{ enabledPlugins?: Record<string, unknown> }>($, path)
+    for (const [name, isOn] of Object.entries(settings?.enabledPlugins ?? {})) switches[name] = isOn !== false
   }
   return switches
 }
