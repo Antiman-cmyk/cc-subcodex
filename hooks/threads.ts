@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { send } from './app-server'
 import { MESSAGE, RESULT, claudeName } from './bridge'
 import { findCodex, loginOf } from './codex-home'
-import { aside, cut, subName, type Item } from './events'
+import { aside, subName, type Item } from './events'
 import { trace } from './log'
 import type { Conn, Ev, Rpc, Run } from './types'
 
@@ -60,9 +60,8 @@ export function onSubThread(conn: Conn, thread: string, message: Rpc): void {
   }
 }
 
-/** The answer to a question Codex puts to the person. */
-const NO_ONE_TO_ASK =
-  'No one can be asked from here. If you cannot go on without this answer, end your turn with the question as your final message: it reaches the agent that delegated the task, and its reply arrives as your next message.'
+/** The answer to a question of Codex's that waits for one. */
+const PASSED_ON = 'Passed on to the agent that delegated this task: its answer, if any, arrives as a new user message.'
 
 /** The answer to a server request this client does not otherwise handle. */
 export function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
@@ -70,30 +69,19 @@ export function refusalOf(message: Rpc): Pick<Rpc, 'result' | 'error'> {
   if (method === 'mcpServer/elicitation/request') {
     return { result: { action: 'decline', content: null, _meta: null } }
   }
-  if (method === 'item/tool/requestUserInput') {
-    const questions = (message.params?.questions ?? []) as { id?: string }[]
-    return {
-      result: {
-        answers: Object.fromEntries(
-          questions.map(question => [String(question.id ?? ''), { answers: [NO_ONE_TO_ASK] }]),
-        ),
-      },
-    }
-  }
   return { error: { code: -32601, message: `${method} is not supported by this client` } }
 }
 
 /**
  * A server request: answered here, or shown as a row of `target.run`
  * (`ctool`) whose hook answers it. `isOwn` for the agent's own thread, which
- * alone may message its caller or submit a workflow result; `actor` says
- * whose thread it came from, in the lines about it.
+ * alone may message or ask its caller, or submit a workflow result.
  */
 export async function answerRequest(
   $: EngineInterface,
   conn: Conn,
   message: Rpc & { id: number | string },
-  target: { run: Run; actor: string; isOwn: boolean },
+  target: { run: Run; isOwn: boolean },
 ): Promise<void> {
   if (message.method === 'account/chatgptAuthTokens/refresh') {
     const login = await loginOf($, (await findCodex($)).home)
@@ -117,16 +105,15 @@ export async function answerRequest(
     await target.run.push({ t: 'ctool', rpc: message.id, name, args: name === MESSAGE ? { message: String(asked.message ?? '') } : asked })
     return
   }
-  trace($, `app-server asked ${message.method}: not granted`)
-  if (message.method === 'item/tool/requestUserInput') {
-    const asked = ((message.params?.questions ?? []) as { question?: string }[])
-      .map(one => one.question ?? '')
-      .join(' / ')
-    await target.run.push({
-      t: 'text',
-      text: `[${target.actor} wanted to ask the person: ${cut(asked, 600)} It was told that no one can be asked from here, and to end its turn with the question instead]`,
-      isAside: true,
-    })
+  if (message.method === 'item/tool/requestUserInput' && target.isOwn) {
+    // It goes to the caller as message_parent's do, and Codex goes on without waiting.
+    const questions = (message.params?.questions ?? []) as { id?: string; question?: string; options?: { label?: string }[] | null }[]
+    const text = questions.map(one => [one.question, ...(one.options ?? []).map(option => `- ${option.label}`)].join('\n')).join('\n\n')
+    await target.run.push({ t: 'ctool', name: MESSAGE, args: { message: text } })
+    const answers = Object.fromEntries(questions.map(one => [String(one.id ?? ''), { answers: [PASSED_ON] }]))
+    await send($, conn, { id: message.id, result: { answers } })
+    return
   }
+  trace($, `app-server asked ${message.method}: not granted`)
   await send($, conn, { id: message.id, ...refusalOf(message) })
 }

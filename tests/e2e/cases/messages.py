@@ -123,3 +123,16 @@ def message_async(c: Case):
     heard = json.dumps([r['body'].get('messages', []) for r in s.mocks.asked('anthropic')])
     c.check(told in heard and asked in heard, 'the main session received both')
     c.check(s.report() == 'All done.', f"the agent's result is Codex's final answer alone ({s.report()!r})")
+
+
+@case
+def message_question(c: Case):
+    c.plain()
+    # A question Codex waits on, with its tool turned on in the person's Codex config.
+    asks = use('request_user_input', questions=[{'id': 'db', 'header': 'Database', 'question': 'Which database?',
+                                                 'options': [{'label': 'Postgres', 'description': 'p'}, {'label': 'SQLite', 'description': 's'}]}])
+    s = claude(c, [codex_task('Pick a database.')], [[asks], lambda body: answer(f'Told: {outputs(body)[-1]}')],
+               config='[features]\ndefault_mode_request_user_input = true\n')
+    sends = [str(call['input'].get('message')) for call in s.calls('SendMessage') if not call['error']]
+    c.check(sends == ['Which database?\n- Postgres\n- SQLite'], f'the question went to the caller, with its options, as a message ({sends})')
+    c.check('Passed on to the agent' in s.report(), f'Codex was told so at once, and went on ({s.report()!r})')

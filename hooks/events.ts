@@ -50,7 +50,7 @@ export type Item = {
 /** A bracketed line about what Codex did; not Codex's own words. */
 export const aside = (text: string, id?: string): Ev => ({ t: 'text', text: `[${text}]`, id, isAside: true })
 
-export const cut = (text: string, most: number): string =>
+const cut = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most)}…` : text
 
 /** How many results of a web search are named. */

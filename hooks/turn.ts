@@ -10,7 +10,7 @@ import { fromServer, fromThread, newSeen, usageOf, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { trace } from './log'
 import { newRun } from './runs'
-import { activityLine, actorOf, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
+import { activityLine, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
 import type { Agent, Conn, Ev, Rpc, Run } from './types'
 import { newUnmadeNote } from './codex-home'
 
@@ -176,7 +176,7 @@ function codexRun(
     const isOwn = isOwnThread(conn, thread)
     const item = message.params?.item as Item | undefined
     if (message.id !== undefined && message.method !== undefined) {
-      await answerRequest($, conn, { ...message, id: message.id }, { run, actor: actorOf(conn, thread), isOwn })
+      await answerRequest($, conn, { ...message, id: message.id }, { run, isOwn })
       return
     }
     if (item?.type === 'subAgentActivity') {
