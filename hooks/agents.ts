@@ -8,8 +8,6 @@ import type { Agent, Settings } from './types'
 export const agents = new Map<string, Agent>()
 /** Each agent's type, as looked up. */
 const types = new Map<string, string>()
-/** Settings of an Agent call for this type, by its tool_use_id. */
-export const planned = new Map<string, Settings>()
 
 export const noteType = (agentId: string, type: string): void => {
   types.set(agentId, type)
@@ -95,19 +93,15 @@ export function readDirective(prompt: string): { asked: Settings; cwd: string | 
 }
 
 /**
- * Model: the `@codex` line, else Codex's config. Effort: the line, the call,
- * else the config. Service tier: the line's `fast`, else the config.
+ * Model and effort: the `@codex` line, else Codex's config. Service tier: the
+ * line's `fast`, else the config.
  */
-export async function settingsFor(
-  $: EngineInterface,
-  prompt: string,
-  callEffort: string | undefined,
-): Promise<Settings> {
+export async function settingsFor($: EngineInterface, prompt: string): Promise<Settings> {
   const { asked } = readDirective(prompt)
   const { defaults } = await findCodex($)
   return {
     model: asked.model ?? defaults.model,
-    effort: asked.effort ?? callEffort ?? defaults.effort,
+    effort: asked.effort ?? defaults.effort,
     ...(asked.serviceTier === undefined ? {} : { serviceTier: asked.serviceTier }),
   }
 }
@@ -190,7 +184,7 @@ export async function agentOf(
   const path = await recordPath($, agentId)
   const kept = path === undefined ? undefined : await recordOf($, path)
   const agent = newAgent(
-    kept?.settings ?? (await settingsFor($, '', undefined)),
+    kept?.settings ?? (await settingsFor($, '')),
     kept?.mode,
     kept?.cwd,
   )

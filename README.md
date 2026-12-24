@@ -36,8 +36,7 @@ For the desktop app, set `CLAUDE_CODE_PLUGIN_DIRS` to this directory under `env`
 
 The main agent dispatches the agent with the Agent tool, `subagent_type: "subcodex:codex"`. The agent takes any task a general-purpose agent would, and its description tells Claude to use it only when you ask: name Codex, OpenAI or GPT, or ask for another model's view.
 
-- **Effort**: the Agent tool's `effort` parameter (low / medium / high / xhigh / max).
-- **Model**: make the first line of the prompt `@codex model=<Codex model id>`. The line is not passed to Codex. It also accepts `effort=<level>`, including `ultra`.
+- **Model and effort**: make the first line of the prompt `@codex model=<Codex model id> effort=<level>`, either or both. The levels are low, medium, high, xhigh, max and, on most models, ultra. The line is not passed to Codex.
 - **Persistent**: `effort=persistent` on the `@codex` line, on a model that offers it (gpt-6.3-astra as of Codex 0.179), has Codex work through one large task on its own, for a long time. The agent's description names the models whose entry in Codex's model cache offers it, and tells Claude to agree with you first on the overall goal, what Codex is to deliver and the criteria the delivery must meet, then to give Codex the whole task with all three in the prompt.
 - **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The agent's row among the background tasks shows the model and effort in use; its description, which the main agent reads, is as Claude wrote it.
 - **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the agent's row then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
@@ -46,7 +45,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
 - **Stopping**: stopping the agent interrupts Codex's current turn. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
 - **Questions**: when Codex needs a decision from its caller, it ends its turn with the question; answer with a message to the agent.
-- **Workflows**: `agent(prompt, { agentType: 'subcodex:codex' })`, with `schema` supported. The workflow `effort` and `model` options have no effect; use the prompt's first line.
+- **Workflows**: `agent(prompt, { agentType: 'subcodex:codex' })`, with `schema` supported.
 
 ## How it works
 
@@ -121,7 +120,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 
 | Feature | Status |
 |---|---|
-| The Agent tool's `model` parameter | Not supported; use the prompt's first line |
+| `model` and `effort` set on the Agent tool or in a workflow script | Not supported; use the prompt's first line |
 | Thinking | Shown live, not kept in the transcript |
 | Live command output | The latest lines, under the running row; the whole output when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |

@@ -262,9 +262,8 @@ def codex_usage(c: 'Case') -> str:
 
 def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', head: str = '', **more) -> dict:
     """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` line."""
-    first = head or f'@codex model={model}'
-    return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex',
-                effort=effort, **more)
+    first = head or f'@codex model={model} effort={effort}'
+    return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex', **more)
 
 
 # ---------------------------------------------------------------- a case

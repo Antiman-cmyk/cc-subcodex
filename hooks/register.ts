@@ -7,7 +7,6 @@ import {
   untaken,
   newAgent,
   noteType,
-  planned,
   readDirective,
   recordOf,
   recordPath,
@@ -161,10 +160,10 @@ export const register: Register = on => {
       description:
         "Has OpenAI Codex (a different model family) do any task a general-purpose agent would: research a question, search and read code, carry out multi-step work, write and edit code, review. Use it only when the user asks for it: for Codex, OpenAI or GPT by name, or for another model's view; otherwise choose another agent. The result is Codex's own closing message, as it wrote it; where it ends on a question for you, answer with a message to this agent and Codex goes on. " +
         `Unless the call says otherwise Codex runs as it is configured: model ${model}, reasoning effort ${effort}. ` +
-        "Effort: set the Agent tool's `effort` parameter. " +
-        "Model: the Agent tool's `model` parameter names Claude models and does not apply here; to choose a Codex model, make the first line of the prompt `@codex model=<id>`" +
-        (models.length > 0 ? `, where <id> is one of ${models.join(', ')}. ` : '. ') +
-        'That line is read by this agent and cut from the task before Codex sees it. It also takes `effort=ultra`, a Codex level the `effort` parameter lacks; ' +
+        'A `model` or `effort` set on the Agent tool or in a workflow script does not apply here; to choose them, make the first line of the prompt `@codex model=<id> effort=<level>`, either or both, where ' +
+        (models.length > 0 ? `<id> is one of ${models.join(', ')} and ` : '') +
+        '<level> is one of low, medium, high, xhigh, max, ultra. ' +
+        'That line is read by this agent and cut from the task before Codex sees it. It also takes ' +
         "`fast`, for Codex's Fast mode, which answers faster and for most models uses more of the usage limits: add it only when the user asks for it; " +
         "and `cwd=<absolute path>`: the task's project directory, such as a git worktree, when it is not this session's; Codex works there instead. Quote a path with spaces. " +
         (persistentModels.length > 0
@@ -191,14 +190,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Reads an Agent call's `effort`, which the spawn does not carry. The call goes on unchanged.
-  on('tool.call', { tool: 'Agent', subagent_type: TYPE }, async ($, e, next) => {
-    planned.set(e.tool_use_id, await settingsFor($, e.prompt, e.effort))
-    const ran = await next(e)
-    planned.delete(e.tool_use_id)
-    return ran
-  })
-
   on('agent.spawn', async ($, e, next) => {
     if (e.subagentType !== TYPE) {
       const other = await next(e)
@@ -211,13 +202,11 @@ export const register: Register = on => {
       if (resumed !== undefined) resumed.mode = e.permissionMode ?? resumed.mode
       return next(e)
     }
-    const asked = planned.get(e.tool_use_id)
-    planned.delete(e.tool_use_id)
     const { rest: task, cwd } = readDirective(e.prompt)
     if (cwd !== undefined && !(isAbsolute(cwd) && (await $.fs.stat(cwd).then(found => found.kind === 'dir', () => false)))) {
       return { deny: `The @codex line's cwd is not the absolute path of a directory: ${cwd}` }
     }
-    const settings = asked ?? (await settingsFor($, e.prompt, undefined))
+    const settings = await settingsFor($, e.prompt)
     const mode = e.permissionMode
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
     const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
