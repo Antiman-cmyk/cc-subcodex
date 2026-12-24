@@ -512,7 +512,7 @@ export const register: Register = on => {
     // No hand-back while Codex is still at work.
     if (tool === 'SubagentHandback' && agent?.run !== undefined) {
       return {
-        deny: 'subcodex: Codex is still at work. Do only what the last tool result asked; the result is handed back after its turn.',
+        deny: 'subcodex: Codex is still at work; the result is handed back after its turn.',
       }
     }
     return next(e)

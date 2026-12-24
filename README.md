@@ -44,7 +44,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
 - **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
 - **Stopping**: stopping the agent interrupts Codex's current turn. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
-- **Questions**: when Codex needs a decision from its caller, it ends its turn with the question; answer with a message to the agent.
+- **Questions**: when Codex needs a decision from its caller, it asks in a message while it works, or ends its turn with the question; answer with a message to the agent.
 - **Workflows**: `agent(prompt, { agentType: 'subcodex:codex' })`, with `schema` supported.
 
 ## How it works

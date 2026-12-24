@@ -84,9 +84,9 @@ async function addedDirs($: EngineInterface): Promise<string[]> {
  */
 export function afresh(said: string[], isLost: boolean): string {
   const why = isLost
-    ? 'The thread you worked in before for this task could not be reopened, so you start afresh: what you did and found there is gone. Say so if what follows depends on it. Here is everything you have been asked in this task'
-    : 'Messages for you that had not reached you yet'
-  return [`(${why}, oldest first; the last is what to do now.)`, ...said].join('\n\n---\n\n')
+    ? 'The thread you worked in before for this task could not be reopened, so you start afresh: what you did and found there is gone. Say so if what follows depends on it. Here is everything you have been asked in this task, oldest first; the last is what to do now.'
+    : 'Messages for you that had not reached you yet, oldest first.'
+  return [`(${why})`, ...said].join('\n\n---\n\n')
 }
 
 /**

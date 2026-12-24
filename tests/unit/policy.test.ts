@@ -52,7 +52,7 @@ describe("a turn's workspace roots", () => {
 describe('a new thread for an agent that was told things Codex does not have', () => {
   const said = ['Remember the codeword OTTER. Then run sleep 600.', 'Forget the sleep. Reply with the codeword.']
 
-  test("it is given everything the caller said, oldest first, ending on what to do now", () => {
+  test("it is given everything the caller said, oldest first", () => {
     for (const isLost of [false, true]) {
       const text = afresh(said, isLost)
       expect(text.indexOf(said[0] as string)).toBeGreaterThan(0)
@@ -65,6 +65,11 @@ describe('a new thread for an agent that was told things Codex does not have', (
     expect(afresh(said, false)).toContain('had not reached you yet')
     expect(afresh(said, false)).not.toContain('could not be reopened')
     expect(afresh(said, true)).toContain('could not be reopened')
+  })
+
+  test('the last message is what to do now only where the earlier ones were given before', () => {
+    expect(afresh(said, true)).toContain('the last is what to do now')
+    expect(afresh(said, false)).not.toContain('the last is what to do now')
   })
 })
 
