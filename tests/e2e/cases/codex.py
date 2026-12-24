@@ -91,8 +91,10 @@ def context_elsewhere(c: Case):
     asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
              if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
     c.check(len(asked) == 2, f'each agent asked Codex once ({len(asked)})')
-    c.check(asked and re.search(r'worktrees', asked[0]), 'the first worked in its worktree')
-    c.check(len(asked) > 1 and json.dumps(os.path.normpath(elsewhere))[1:-1] in asked[1], "the second in the @codex line's cwd")
+    named = json.dumps(os.path.normpath(elsewhere))[1:-1]
+    asked.sort(key=lambda text: named in text)
+    c.check(asked and re.search(r'worktrees[\\/]+agent-', asked[0]), 'the first worked in its worktree')
+    c.check(len(asked) > 1 and named in asked[1], "the second in the @codex line's cwd")
     for at, text in enumerate(asked):
         c.check('TREE-OWL-2' in text and 'HEAD-OWL-1' not in text and 'ELSE-OWL-3' not in text,
                 f"agent {at + 1}: the instruction files are the session's, as loaded in its project")

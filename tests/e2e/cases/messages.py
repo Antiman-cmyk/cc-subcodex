@@ -3,22 +3,20 @@ import json
 import random
 
 from ..harness import COMMAND_ROW, Case, case, claude, codex_task, is_codex_model, no_claude_spend, until_running
-from ..mocks import LINES, agent_id, answer, call, latest, outputs, results, run, run_for, say, sh, use, wait_on
+from ..mocks import LINES, agent_id, answer, call, latest, outputs, run, run_for, say, sh, use, wait_on
 
 SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
 
 
 def _heard(body: dict) -> dict:
-    """The main session's last words: whether the message reached it, and the agent's report."""
+    """The main session's last words: whether the message reached it."""
     heard = 'halfway there' in json.dumps(body.get('messages', []))
-    return say(f"Message: {'halfway there' if heard else 'none'}. Report: {(results(body) or [''])[-1][-300:]}")
+    return say(f"Message: {'halfway there' if heard else 'none'}.")
 
 
 def _main() -> list:
-    # The message may come with the agent's result, or after it: wait once for it.
-    return [codex_task('Tell me when you are halfway, then count the lines of notes.txt.'),
-            lambda body: _heard(body) if 'halfway there' in json.dumps(body.get('messages', [])) else say('Waiting.'),
-            _heard]
+    # The message and the agent's result may come together or one after the other.
+    return [codex_task('Tell me when you are halfway, then count the lines of notes.txt.'), say('Waiting.'), _heard, _heard]
 
 
 @case
@@ -62,7 +60,7 @@ def steer_auto(c: Case):
     # The engine hands the message over at the agent's next tool round, the end of the first sleep: the second
     # keeps Codex's turn going meanwhile, so the message joins that turn.
     codex = [[run(f'sleep {seconds}')], [run('sleep 3')], lambda body: [run(f'echo {fruit(body)}')], lambda body: answer(f'I echoed {fruit(body)}.')]
-    main = [codex_task('Sleep, then echo the fruit word, APPLE unless a message says otherwise, and report it.', background=True),
+    main = [codex_task('Sleep, then echo the fruit word, APPLE unless a message says otherwise, and report it.'),
             call('Bash', command=until_running(f'sleep {seconds}'), timeout=60000),
             lambda body: call('SendMessage', to=agent_id(body), message='Change of plan: the fruit word is BANANA.', summary='A change'),
             say('Waiting for the agent.'),
@@ -89,7 +87,7 @@ def steer_running_auto(c: Case):
             taken.append('Process exited' in text)
             return answer('I heard BANANA.')
         return answer('I heard nothing.') if 'Process exited' in text else wait_on(body, 3000)
-    main = [codex_task('Run the long command, and say what you hear.', background=True),
+    main = [codex_task('Run the long command, and say what you hear.'),
             call('Bash', command=until_running(sh('sleep 25', 'sleep 25; echo END')), timeout=60000),
             lambda body: call('SendMessage', to=agent_id(body), message='The fruit word is BANANA.', summary='A word'),
             say('Waiting for the agent.'),

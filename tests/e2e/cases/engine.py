@@ -101,7 +101,7 @@ ANSWER = 'Remove it for everyone and change the test'
 
 def _ask(c: Case, mode: str):
     _cart(c)
-    main = [codex_task('Fix the discount bug in src/cart.js.'),
+    main = [codex_task('Fix the discount bug in src/cart.js.'), say('Waiting for the agent.'),
             lambda body: call('SendMessage', to=agent_id(body), message=ANSWER, summary='The answer'),
             say('Waiting for the agent.'),
             lambda body: say(f'Its final report: {latest(body)}')]
@@ -111,8 +111,7 @@ def _ask(c: Case, mode: str):
 @case
 def ask_default(c: Case):
     s = _ask(c, 'default')
-    first = next((call for call in s.main if call['name'] == 'Agent'), {'text': ''})
-    c.check('Which is intended' in first['text'], 'the first turn ends on the question, as the result')
+    c.check('Which is intended' in (s.notified() or [''])[0], 'the first turn ends on the question, as the result')
     c.check(any(call['name'] == 'SendMessage' for call in s.main), 'the caller answered with a message to the agent')
     c.check(s.traced('Codex turn 2'), 'the message started a second Codex turn')
     asked = [r for r in s.mocks.asked('openai') if ANSWER in str(r['body'].get('input'))]
@@ -450,10 +449,10 @@ def workflow_plain_auto(c: Case):
 @case
 def background_auto(c: Case):
     c.plain()
-    main = [codex_task('Run one command and report what it printed.', background=True), say('Waiting for the agent.'),
+    main = [codex_task('Run one command and report what it printed.'), say('Waiting for the agent.'),
             lambda body: say(f'Its report: {latest(body)}')]
     s = claude(c, main, PLAIN, mode='auto')
-    c.check(any(call['name'] == 'Agent' and call['input'].get('run_in_background') is True for call in s.main), 'the native agent ran in the background')
+    c.check(any(call['name'] == 'Agent' and 'launched' in call['text'] for call in s.main), 'the agent runs in the background, as a native subagent does by default')
     c.check('hello-from-worker' in s.result, 'the completed report reached the main session')
     # The main session's transcript, and what its model was sent.
     kept = ''.join(json.dumps(json.loads(line), ensure_ascii=False)

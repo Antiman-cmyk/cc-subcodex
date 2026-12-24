@@ -121,16 +121,18 @@ class Session:
         return '\n'.join(r['text'] for r in (self.rows if rows is None else rows) if r['kind'] == 'text')
 
     def report(self) -> str:
-        """The agent's result: its hand-back's message, else the Agent call's report, else its last words."""
+        """The agent's result: its hand-back's message, else the result its last notification gives."""
         backs = self.calls('SubagentHandback')
         if backs:
             return str(backs[-1]['input'].get('message', ''))
-        for call in self.main:
-            found = re.search(r'The report follows:\n(.*?)\nagentId:', call['text'], re.S)
-            if call['name'] == 'Agent' and found:
-                return '\n'.join(line[2:] if line.startswith('  ') else line for line in found.group(1).split('\n')).strip()
-        said = [r['text'] for r in self.rows if r['kind'] == 'text' and r.get('by') == '<synthetic>']
-        return said[-1].strip() if said else ''
+        return (self.notified() or [''])[-1]
+
+    def notified(self) -> list[str]:
+        """The results in the notifications of agents that finished, as the main session got them, oldest first."""
+        rows = [json.loads(line) for path in glob.glob(f'{self.home}/.claude/projects/*/{self.id}.jsonl')
+                for line in open(path, encoding='utf-8') if '"queue-operation"' in line]
+        return [one.strip() for row in rows if row.get('operation') == 'enqueue'
+                for one in re.findall(r'<result>(.*?)</result>', str(row.get('content')), re.S)]
 
     def traced(self, text: str) -> bool:
         return f'subcodex: {text}' in self.log or text in self.log
@@ -258,11 +260,11 @@ def codex_usage(c: 'Case') -> str:
             + (f'; {shown}' if shown else ''))
 
 
-def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', background: bool = False, head: str = '', **more) -> dict:
+def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', head: str = '', **more) -> dict:
     """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` line."""
     first = head or f'@codex model={model}'
     return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex',
-                effort=effort, run_in_background=background, **more)
+                effort=effort, **more)
 
 
 # ---------------------------------------------------------------- a case
