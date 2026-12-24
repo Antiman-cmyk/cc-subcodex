@@ -335,31 +335,20 @@ export const register: Register = on => {
   })
 
   // Edit and Write rows show edits Codex has made: the tools never run.
-  on('tool.call', { tool: /^(Edit|Write)$/, tool_use_id: OWN_CALL }, async ($, e, next) =>
-    (await isCodexAgent($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
-  ).catch((_$, e, next) =>
-    next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
-  )
+  on('tool.call', { tool: /^(Edit|Write)$/, tool_use_id: OWN_CALL }, (_$, e) => editAnswer(String(e.agentId), e.tool_use_id))
+    .catch(() => ({ deny: 'subcodex: mirroring this edit failed.' }))
 
   // Command rows (`commandRow`) show commands Codex has run: the tools never run.
-  on('tool.call', { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
-    // A failed hook must not let a mirrored command run for real.
-    next.called || e.agentId === undefined || !agents.has(e.agentId)
-      ? next(e)
-      : { deny: 'subcodex: mirroring this command failed.' },
-  )
+  on('tool.call', { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL }, ($, e, next) => commandAnswer($, e, next.signal))
+    .catch(() => ({ deny: 'subcodex: mirroring this command failed.' }))
 }
 
-/**
- * The answer to a command row: the output of the command Codex ran, never a
- * run of the tool; undefined for a call outside a Codex agent.
- */
+/** The answer to a command row: the output of the command Codex ran, never a run of the tool. */
 export async function commandAnswer(
   $: EngineInterface,
   e: { agentId?: string; tool_use_id: string },
   signal: AbortSignal,
-): Promise<{ deny: string } | { result: { stdout: string; stderr: string; interrupted: boolean } } | undefined> {
-  if (!(await isCodexAgent($, e.agentId))) return undefined
+): Promise<{ deny: string } | { result: { stdout: string; stderr: string; interrupted: boolean } }> {
   const run = agents.get(String(e.agentId))?.run
   const shown = run?.rows.get(e.tool_use_id)
   if (run === undefined || (shown?.t !== 'cmd' && shown?.t !== 'cmd_done')) {
@@ -402,7 +391,8 @@ export async function commandAnswer(
       // The agent was stopped: its turn's end closes Codex.
       if (signal.aborted || !isRead) return answer('', 'Stopped.', true)
       if (run.isOver) return answer('', 'Codex ended before this command reported its output.', true)
-      if (run.responses > responses) return running(': Codex went on with other work while it runs')
+      // The row only watches: it makes way once Codex's model answers again, or asks the agent for something to do.
+      if (run.responses > responses || run.events.some(ev => ev.t === 'ctool')) return running(': Codex went on with other work while it runs')
     }
   } finally {
     timer.cancel()

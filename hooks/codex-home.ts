@@ -25,7 +25,7 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
     })
     const path = asked?.stdout.trim().split('\n').pop()?.trim() ?? ''
     if (isAbsolute(path)) bin = path
-    settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`))
+    settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => ''))
     // The models Codex lists, from its cache, and those of them that offer persistent effort.
     const cache = JSON.parse(
       await $.fs.read(`${home}/${OWN_CODEX_HOME}/models_cache.json`),

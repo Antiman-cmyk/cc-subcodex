@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -129,6 +130,11 @@ def metadata(**fields: Any) -> dict:
     return {'type': 'response.metadata', 'metadata': fields}
 
 
+def pause(seconds: float) -> dict:
+    """The time Codex's model takes, within a response, to write its next item."""
+    return {'type': 'pause', 'seconds': seconds}
+
+
 def outputs(body: dict) -> list[str]:
     """The output of every tool Codex has called in this thread, oldest first."""
     found = []
@@ -238,7 +244,11 @@ class Mocks:
                 self.send_response(200)
                 self.send_header('content-type', 'text/event-stream')
                 self.end_headers()
-                self.wfile.write(''.join(f'event: {e["type"]}\ndata: {json.dumps(e)}\n\n' for e in events).encode())
+                for e in events:
+                    if e['type'] == 'pause':
+                        time.sleep(e['seconds'])
+                    else:
+                        self.wfile.write(f'event: {e["type"]}\ndata: {json.dumps(e)}\n\n'.encode())
 
             def do_GET(self):
                 with mocks.lock:
@@ -297,7 +307,7 @@ class Mocks:
                            'rationale': 'The task asks for it.' if mocks.reviewer == 'allow' else 'Not something the task needs.'}
                 items = [answer(json.dumps(verdict))] if is_reviewer else mocks._codex_step(body)
                 for item in items:
-                    if item['type'] == 'response.metadata':
+                    if item['type'] in ('response.metadata', 'pause'):
                         continue
                     item.setdefault('id', mocks._next_id('item'))
                     if item['type'] in ('function_call', 'custom_tool_call'):
@@ -306,7 +316,7 @@ class Mocks:
                 response = mocks._next_id('resp')
                 events = [{'type': 'response.created', 'response': {'id': response}}]
                 for item in items:
-                    if item['type'] == 'response.metadata':
+                    if item['type'] in ('response.metadata', 'pause'):
                         events.append({**item, 'response_id': response})
                         continue
                     events.append({'type': 'response.output_item.added', 'item': item})

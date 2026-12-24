@@ -1,6 +1,7 @@
+import type { EngineInterface } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
-import { defaultsOf, ownConfig } from '../../hooks/codex-home'
+import { defaultsOf, findCodex, ownConfig } from '../../hooks/codex-home'
 
 // The copy of the person's Codex config, without its context tables and keys,
 // and the defaults the mod reads from it.
@@ -250,5 +251,16 @@ describe("the person's Codex defaults", () => {
     for (const config of ['', 'approval_policy.x = 1', '[approval_policy]\nx = 1', '[profiles.work]\napproval_policy = "never"', 'notes = """\napproval_policy = "never"\n"""']) {
       expect(defaultsOf(config).hasApprovalPolicy).toBe(false)
     }
+  })
+
+  test('are none without a config; the models Codex lists are read all the same', async () => {
+    const files: Record<string, string> = { '/h/.codex/models_cache.json': JSON.stringify({ models: [{ slug: 'gpt-x', visibility: 'list' }, { slug: 'gpt-y', visibility: 'hide' }] }) }
+    const $ = {
+      plugin: { root: '/m' },
+      env: { get: async (name: string) => (name === 'HOME' ? '/h' : undefined) },
+      process: { run: async () => ({ stdout: '/bin/codex\n' }) },
+      fs: { read: async (path: string) => files[path] ?? Promise.reject(new Error('ENOENT')) },
+    } as unknown as EngineInterface
+    expect(await findCodex($)).toMatchObject({ bin: '/bin/codex', defaults: { model: undefined, effort: undefined }, models: ['gpt-x'] })
   })
 })

@@ -101,10 +101,23 @@ test("a command still running when Codex's model answers again is answered as ru
   expect(timers[0]?.isCancelled).toBe(true)
 })
 
+test('a command still running when Codex asks the agent for something to do is answered as running, and makes way for it', async () => {
+  const { say, answer } = await setUp('a', 'b')
+  const first = answer('a')
+  say({ t: 'responding' })
+  expect(await first).toEqual(running(': Codex went on with other work while it runs'))
+  const second = answer('b')
+  say({ t: 'ctool', rpc: 7, name: 'message_parent', args: { message: 'halfway' } })
+  expect(await second).toEqual(running(': Codex went on with other work while it runs'))
+})
+
 test("a command whose turn ends first, and a call that mirrors no command, are answered so", async () => {
   const { say, answer } = await setUp('a')
   const answered = answer('a')
   say({ t: 'done' })
   expect(await answered).toEqual({ result: { stdout: '', stderr: 'Codex ended before this command reported its output.', interrupted: true } })
-  expect(await answer('a')).toEqual({ deny: 'subcodex: this call mirrors no Codex command.' })
+  const refused = { deny: 'subcodex: this call mirrors no Codex command.' }
+  expect(await answer('a')).toEqual(refused)
+  // Nor is a row whose agent the mod does not know, as after a reload, passed on to run.
+  expect(await commandAnswer({} as EngineInterface, { agentId: 'unknown', tool_use_id: 'toolu_a' }, new AbortController().signal)).toEqual(refused)
 })
