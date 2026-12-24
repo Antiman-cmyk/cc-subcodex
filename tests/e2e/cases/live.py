@@ -6,7 +6,7 @@ import random
 import subprocess
 import sys
 
-from ..harness import LIVE_MODEL, STAMP, Case, claude, codex_task, codex_threads, live_case
+from ..harness import LIVE_MODEL, STAMP, Case, claude, codex_task, codex_threads, live_case, reported
 from ..mocks import touch
 
 
@@ -17,7 +17,7 @@ def _live(c: Case, prompt: str, **more):
 @live_case
 def live_fix(c: Case):
     c.git(bug=True)
-    s = _live(c, 'The uncommitted change in cart.py applies the coupon twice. Fix it, then say in one sentence what you changed.')
+    s = _live(c, 'The uncommitted change in cart.py applies the coupon twice. Fix it with apply_patch, then say in one sentence what you changed.')
     ran = subprocess.run([sys.executable, '-c', 'from cart import total; assert abs(total([100], 0.1) - 90) < 1e-9'], cwd=c.folder, capture_output=True)
     c.check(ran.returncode == 0, 'the fix is really in the workspace (checked here, not taken from the report)')
     edits = [call for call in s.calls('Edit') + s.calls('Write') if str(call['input'].get('file_path', '')).endswith('cart.py')]
@@ -37,6 +37,17 @@ def live_tool_search(c: Case):
     c.check(any(stamp in call['text'] for call in s.calls('claude_tool') if call['input'].get('name') == STAMP),
             'Codex found the deferred tool and called it: it ran, with the word it was given')
     c.check(stamp in s.report(), 'Codex used what the tool returned')
+
+
+@live_case
+def live_said_at_once(c: Case):
+    c.plain()
+    s = _live(c, 'Work in two steps, and before each say in one sentence what you are about to do. Step 1: count the lines of notes.txt with a command. '
+                 'Step 2: work out by hand how many primes there are below 60, then write that number to primes.txt with a command.')
+    gaps = [round(after['at'] - row['at'], 2) for row, after in zip(s.rows, s.rows[1:]) if row['kind'] == 'text' and after['kind'] == 'call']
+    c.check(gaps, 'Codex said something before a command')
+    c.check(all(gap > 0.05 for gap in gaps), f'it is shown before the command comes, not with it (seconds between them: {gaps})')
+    c.check(list(reported(s)) == [f'{LIVE_MODEL}-subcodex'], f"the rows report the tokens of Codex's model alone ({reported(s)})")
 
 
 def _verdicts(c: Case) -> list[str]:
