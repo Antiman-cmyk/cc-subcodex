@@ -4,6 +4,7 @@ import { merged, saidTo, untaken } from './agents'
 import { REMIND, toolAnswer } from './bridge'
 import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, ROW_TOKENS } from './config'
 import { editCall } from './edits'
+import { titleOf } from './events'
 import { trace } from './log'
 import { LOCAL_MODEL, NO_REPORT, NO_RESULT, mockRequests, type MockRequest } from './model-mock'
 import { hookSaid, promptFor, startTurn } from './turn'
@@ -158,7 +159,7 @@ export async function* mirror(
       yield { kind: 'text', index: block, text }
     }
     if (ev.t === 'cmd') {
-      return yield* row(ev, ev.id, commandTool, { command: ev.command, description: ev.description ?? 'Run by Codex' })
+      return yield* row(ev, ev.id, commandTool, { command: ev.command, description: ev.description ?? titleOf(ev.command) })
     }
     if (ev.t === 'cmd_done') {
       // A command whose row ended while it ran: its end is a row of its own.

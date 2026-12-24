@@ -60,31 +60,6 @@ const cut = (text: string, most: number): string =>
 /** How many results of a web search are named. */
 const RESULTS = 5
 
-/** What Codex's reviewer decided, by a review's status; none while it is under way. */
-const VERDICTS = new Map([['approved', 'allowed'], ['denied', 'refused'], ['timedOut', 'did not answer in time on']])
-
-/** The action Codex's reviewer judged, in a few words. */
-function actionText(action: Record<string, unknown> | undefined): string {
-  switch (action?.type) {
-    case 'command':
-      return `the command \`${cut(String(action.command ?? ''), 200)}\``
-    case 'execve':
-      return `running \`${cut([action.program, ...((action.argv as unknown[] | undefined) ?? [])].join(' '), 200)}\``
-    case 'applyPatch':
-      return `an edit of ${((action.files as unknown[] | undefined) ?? []).join(', ')}`
-    case 'networkAccess':
-      return `network access to ${String(action.host ?? action.target ?? '?')}`
-    case 'mcpToolCall':
-      return `its tool ${String(action.server ?? '?')}.${String(action.toolName ?? '?')}`
-    case 'writeStdin':
-      return 'input to a running command'
-    case 'requestPermissions':
-      return `more permissions${action.reason == null ? '' : ` (${String(action.reason)})`}`
-    default:
-      return 'an action'
-  }
-}
-
 /** What Codex made of a command: what it reads, lists or searches; undefined where it could not tell. */
 export function actionsText(actions: readonly CommandAction[] | null | undefined): string | undefined {
   if (actions == null || actions.length === 0) return undefined
@@ -96,6 +71,27 @@ export function actionsText(actions: readonly CommandAction[] | null | undefined
     else return undefined
   }
   return cut(parts.join(', '), 120)
+}
+
+/** The script Codex gave a shell, out of its command line: `/bin/zsh -lc '…'`, on Windows `pwsh.exe -Command '…'`. */
+function scriptOf(command: string): string {
+  const given = /^(?:"[^"]*"|\S+) (?:-l?c|-Command) (.+)$/s.exec(command)?.[1]
+  return given === undefined
+    ? command
+    : given.replace(/'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(.)/gs, (_, plain, quoted, one) => plain ?? quoted?.replace(/\\(["$`\\])/g, '$1') ?? one)
+}
+
+/** A title for a command: its first line; of lines it is given inline, the file they are written to or the program that runs them. */
+export function titleOf(command: string): string {
+  const [first = '', ...more] = scriptOf(command).trim().split('\n')
+  const at = first.indexOf('<<')
+  const end = /^<<-?\s*['"]?([\w.-]+)/.exec(first.slice(at))?.[1]
+  const lines = end === undefined ? -1 : more.findIndex(line => line.trim() === end)
+  if (lines < 0) return `Run ${cut(more.length === 0 ? first : `${first} …`, 80)}`
+  const runner = first.slice(0, at).split(/[|;&]/).at(-1) ?? ''
+  const program = runner.trim().split(/\s+/).find(word => !/^(env$|\w+=)/.test(word))?.split('/').at(-1) || 'shell'
+  const file = program === 'cat' ? />+\s*(['"]?)(.+?)\1(?=[\s<>|;&]|$)/.exec(first.slice(at - runner.length))?.[2] : undefined
+  return file === undefined ? `Run a ${program} script of ${lines} line${lines === 1 ? '' : 's'}` : `Write ${file}`
 }
 
 /** One app-server notification about the agent's own thread, or about none -> its events. */
@@ -137,15 +133,6 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     )
     const why = params.explanation == null || params.explanation === '' ? '' : ` ${String(params.explanation)}`
     return [{ t: 'text', text: `[Codex's plan]${why}\n${lines.join('\n')}`, isAside: true }]
-  }
-  if (message.method === 'item/autoApprovalReview/completed') {
-    // Codex's reviewer judged a request for leave. (`guardianWarning` repeats it.)
-    const review = (params.review ?? {}) as { status?: string; riskLevel?: string | null; rationale?: string | null }
-    const verdict = VERDICTS.get(review.status ?? '')
-    if (verdict === undefined) return []
-    const risk = review.riskLevel == null ? '' : ` (risk ${review.riskLevel})`
-    const why = review.rationale == null || review.rationale === '' ? '' : `: ${cut(review.rationale, 300)}`
-    return [aside(`Codex's own reviewer ${verdict} ${actionText(params.action as Record<string, unknown>)}${risk}${why}`)]
   }
   if (message.method === 'hook/completed') {
     // A hook of Codex's config ran: how it ended, and what it said.
@@ -233,8 +220,10 @@ function completedItem(item: Item, { streamed, asked }: Seen): Ev[] {
       return streamed.has(item.id ?? '')
         ? []
         : [{ t: 'text', text: item.text ?? '', id: item.id, ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
-    case 'commandExecution':
-      return [{ t: 'cmd_done', id: item.id ?? '', output: item.aggregatedOutput ?? '', exitCode: item.exitCode ?? null }]
+    case 'commandExecution': {
+      const output = item.status === 'declined' ? 'The command was declined: it did not run.' : item.aggregatedOutput ?? ''
+      return [{ t: 'cmd_done', id: item.id ?? '', output, exitCode: item.exitCode ?? null }]
+    }
     case 'fileChange': {
       const changes = item.changes ?? []
       const id = item.id ?? ''

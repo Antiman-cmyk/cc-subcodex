@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { actionsText, fromThread, limitsOf, newSeen, subName, usageOf } from '../../hooks/events'
+import { actionsText, fromThread, limitsOf, newSeen, subName, titleOf, usageOf } from '../../hooks/events'
 import type { Ev } from '../../hooks/types'
 
 // What app-server sends -> what the transcript shows. The messages below are
@@ -55,9 +55,9 @@ describe("Codex's commands and edits", () => {
     expect(fromThread({ method: 'item/started', params: { item: { type: 'reasoning', id: 'r1' } } }, newSeen())).toEqual([{ t: 'responding' }])
   })
 
-  test('a command that was refused leave ends with no exit code', () => {
+  test('a command that was refused leave ends with no exit code, and says that it did not run', () => {
     const done = fromThread(completed({ type: 'commandExecution', id: 'exec-2', status: 'declined', aggregatedOutput: null, exitCode: null }), newSeen())
-    expect(done).toEqual([{ t: 'cmd_done', id: 'exec-2', output: '', exitCode: null }])
+    expect(done).toEqual([{ t: 'cmd_done', id: 'exec-2', output: 'The command was declined: it did not run.', exitCode: null }])
   })
 
   test('an applied edit is an edit of each file, with its diff', () => {
@@ -134,29 +134,11 @@ describe("what Codex does with means of its own", () => {
     expect(line).toBe('[Codex searched the web: x]')
   })
 
-  test("its own reviewer's verdict, with the risk and the reason", () => {
-    const line = text(
-      fromThread(
-        {
-          method: 'item/autoApprovalReview/completed',
-          params: {
-            threadId: 't',
-            targetItemId: 'exec-ca',
-            decisionSource: 'agent',
-            review: { status: 'approved', riskLevel: 'low', userAuthorization: 'high', rationale: 'The user explicitly authorized creating this single file.' },
-            action: { type: 'command', source: 'unifiedExec', command: "/bin/zsh -lc 'touch ~/x.txt'", cwd: '/w' },
-          },
-        },
-        newSeen(),
-      ),
-    )
-    expect(line).toBe("[Codex's own reviewer allowed the command `/bin/zsh -lc 'touch ~/x.txt'` (risk low): The user explicitly authorized creating this single file.]")
-  })
-
-  test('the same verdict said once more as a warning is passed over, and a review still under way says nothing', () => {
-    const seen = newSeen()
-    expect(fromThread({ method: 'guardianWarning', params: { threadId: 't', message: 'Automatic approval review approved (risk: low)' } }, seen)).toEqual([])
-    expect(fromThread({ method: 'item/autoApprovalReview/started', params: { review: { status: 'inProgress' }, action: { type: 'command' } } }, seen)).toEqual([])
+  test("its own reviewer's work gets no line, whatever it decides", () => {
+    const said = (method: string, params: Record<string, unknown>) => fromThread({ method, params: { threadId: 't', ...params } }, newSeen())
+    const review = { status: 'denied', riskLevel: 'high', rationale: 'Nobody asked for this.' }
+    expect(said('item/autoApprovalReview/completed', { review, action: { type: 'command', command: "/bin/zsh -lc 'rm x'" } })).toEqual([])
+    expect(said('guardianWarning', { message: 'Automatic approval review denied (risk: high)' })).toEqual([])
   })
 
   test('a run of a hook of its config: how it ended, by the name of its event and its label, with what it said', () => {
@@ -246,6 +228,30 @@ describe('the command a row shows', () => {
     expect(actionsText([{ type: 'search', query: 'TODO', path: 'src' }])).toBe('Search TODO in src')
     expect(actionsText([{ type: 'read', name: 'a.rs' }, { type: 'unknown', command: 'make' }])).toBeUndefined()
     expect(actionsText([])).toBeUndefined()
+  })
+
+  test('titled with its first line, out of the shell Codex gives it to', () => {
+    expect(titleOf("/bin/zsh -lc 'git status --short'")).toBe('Run git status --short')
+    expect(titleOf('/bin/zsh -lc ls')).toBe('Run ls')
+    expect(titleOf('git status')).toBe('Run git status')
+    expect(titleOf(`${PWSH} -Command '(Get-Content notes.txt).Count'`)).toBe('Run (Get-Content notes.txt).Count')
+    // Quoted as Codex's server quotes a script that has quotes of its own.
+    expect(titleOf(String.raw`/bin/zsh -lc "rg -n 'a|b' \"\$HOME\" "'| wc -l'`)).toBe(`Run rg -n 'a|b' "$HOME" | wc -l`)
+    expect(titleOf(`/bin/bash -lc '${'x'.repeat(90)}'`)).toBe(`Run ${'x'.repeat(80)}…`)
+    expect(titleOf("/bin/zsh -lc 'set -e\nmake'")).toBe('Run set -e …')
+    expect(titleOf('/bin/zsh -lc "wc -l <<< a; echo $((1<<2))"')).toBe('Run wc -l <<< a; echo $((1<<2))')
+    // A long line takes no time.
+    const began = performance.now()
+    expect(titleOf(`/bin/zsh -lc 'echo ${'QUJD'.repeat(100_000)} | base64 -d > a.bin'`)).toBe(`Run echo ${'QUJD'.repeat(18)}QUJ…`)
+    expect(performance.now() - began).toBeLessThan(500)
+  })
+
+  test('of lines given inline, titled with the program that runs them, or the file they are written to', () => {
+    const zsh = (script: string) => titleOf(`/bin/zsh -lc "${script}"`)
+    expect(zsh("python3 -I - <<'PY'\nimport json\nprint(1)\nPY")).toBe('Run a python3 script of 2 lines')
+    expect(zsh("cd app && env A=1 .venv/bin/python - <<PY\nprint(1)\nPY\necho done")).toBe('Run a python script of 1 line')
+    expect(zsh("cat > src/a.py <<'EOF'\nx = 1\nEOF")).toBe('Write src/a.py')
+    expect(zsh("mkdir -p out; cat <<'EOF' >> 'out/my notes.md'\nx\nEOF")).toBe('Write out/my notes.md')
   })
 })
 

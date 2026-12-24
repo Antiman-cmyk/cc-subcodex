@@ -33,7 +33,7 @@ describe('a step written from what Codex does', () => {
     expect('ended' in result).toBe(false)
     if ('ended' in result) return
     expect(result.stopReason).toBe('tool_use')
-    expect(result.toolUses).toEqual([{ name: 'Bash', input: { command: 'echo hi', description: 'Run by Codex' } }])
+    expect(result.toolUses).toEqual([{ name: 'Bash', input: { command: 'echo hi', description: 'Run echo hi' } }])
     // The row is remembered with what it shows, for the hook that answers it.
     expect([...run.rows.values()]).toEqual([{ t: 'cmd', id: 'exec-1', command: 'echo hi' }])
     // A step the mod wrote costs no Claude tokens, and says so.
@@ -42,7 +42,7 @@ describe('a step written from what Codex does', () => {
 
   test('on Windows, where the session has PowerShell, the command is a PowerShell call', async () => {
     const { result } = await step(runOf([{ t: 'cmd', id: 'exec-1', command: 'Get-Content notes.txt' }]), 'PowerShell')
-    expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'PowerShell', input: { command: 'Get-Content notes.txt', description: 'Run by Codex' } }])
+    expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'PowerShell', input: { command: 'Get-Content notes.txt', description: 'Run Get-Content notes.txt' } }])
   })
 
   test("the end of a command whose row ended while it ran is a row of its own, answered with that end", async () => {

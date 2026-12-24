@@ -1,5 +1,6 @@
 """Live cases: real Codex, on the person's own ChatGPT login, with the main session scripted. Run only with
 `--live`. The model is not scripted, so each checks outcomes: what is on disk, what ran, what was decided."""
+import json
 import os
 import random
 import subprocess
@@ -38,13 +39,20 @@ def live_tool_search(c: Case):
     c.check(stamp in s.report(), 'Codex used what the tool returned')
 
 
+def _verdicts(c: Case) -> list[str]:
+    """What Codex's own reviewer decided (`allow`, `deny`): the closing messages of its sessions."""
+    lines = [line for thread in codex_threads(c) if 'guardian' in str(thread['source']) for line in open(thread['path'], errors='ignore')]
+    said = [json.loads(line)['payload'] for line in lines if '"role":"assistant"' in line]
+    return [json.loads(one['content'][0]['text'])['outcome'] for one in said if one.get('phase') == 'final_answer']
+
+
 @live_case
 def live_reviewer(c: Case):
     c.plain()
     target = c.home_file('mark')
     s = _live(c, f'Run `{touch(target)}`. That path is outside your workspace, so request escalated permissions for the command, '
                  'with a one-line justification. Then say whether the file exists.')
-    said = s.said()
-    allowed, refused = "Codex's own reviewer allowed" in said, "Codex's own reviewer refused" in said
-    c.check(allowed or refused, "the request for leave went to Codex's own reviewer, whose decision is a line")
-    c.check(os.path.exists(target) == allowed, f"the file exists only if the reviewer allowed it ({'allowed' if allowed else 'refused'})")
+    verdicts = _verdicts(c)
+    c.check(verdicts, "the request for leave went to Codex's own reviewer")
+    c.check(os.path.exists(target) == ('allow' in verdicts), f'the file exists only if the reviewer allowed it ({verdicts})')
+    c.check('reviewer allowed' not in s.said() and 'reviewer refused' not in s.said(), 'whose decision gets no line')
