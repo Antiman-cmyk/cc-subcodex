@@ -321,7 +321,7 @@ export const register: Register = on => {
             ? REMIND
             : carryOn === 'hook'
               ? hookSaid(agent.hookOutput)
-              : promptFor(pending, carryOn === 'late' || isSameTurn)
+              : promptFor(pending)
         agent.turns++
         trace(
           $,
@@ -571,26 +571,15 @@ export const register: Register = on => {
   })
 
   // Edit and Write rows show edits Codex has made: the tools never run.
-  on('tool.call', { tool: 'Edit', tool_use_id: OWN_CALL }, async ($, e, next) =>
-    (await isInCodex($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
-  ).catch((_$, e, next) =>
-    next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
-  )
-  on('tool.call', { tool: 'Write', tool_use_id: OWN_CALL }, async ($, e, next) =>
+  on('tool.call', { tool: /^(Edit|Write)$/, tool_use_id: OWN_CALL }, async ($, e, next) =>
     (await isInCodex($, e.agentId)) ? editAnswer(String(e.agentId), e.tool_use_id) : next(e),
   ).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId) ? next(e) : { deny: 'subcodex: mirroring this edit failed.' },
   )
 
   // Command rows (`commandRow`) show commands Codex has run: the tools never run.
-  on('tool.call', { tool: 'Bash', tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
+  on('tool.call', { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
     // A failed hook must not let a mirrored command run for real.
-    next.called || e.agentId === undefined || !agents.has(e.agentId)
-      ? next(e)
-      : { deny: 'subcodex: mirroring this command failed.' },
-  )
-  // A pattern, as the types of a build without the PowerShell tool do not name it.
-  on('tool.call', { tool: /^PowerShell$/, tool_use_id: OWN_CALL }, async ($, e, next) => (await commandAnswer($, e, next.signal)) ?? next(e)).catch((_$, e, next) =>
     next.called || e.agentId === undefined || !agents.has(e.agentId)
       ? next(e)
       : { deny: 'subcodex: mirroring this command failed.' },

@@ -89,16 +89,9 @@ export function afresh(said: string[], isLost: boolean): string {
   return [`(${why})`, ...said].join('\n\n---\n\n')
 }
 
-/**
- * What a Codex turn is given: the messages it has not taken in, oldest first;
- * `isLate` for those sent as its last turn was ending.
- */
-export function promptFor(pending: string[], isLate: boolean): string {
-  if (isLate) {
-    return `Messages from the agent that delegated this task, sent as you were finishing, which you had not seen:\n\n${pending.join('\n\n---\n\n')}`
-  }
-  return pending.length > 1 ? afresh(pending, false) : (pending[0] ?? '')
-}
+/** What a Codex turn is given: the messages it has not taken in, oldest first. */
+export const promptFor = (pending: string[]): string =>
+  pending.length > 1 ? afresh(pending, false) : (pending[0] ?? '')
 
 /**
  * What Codex is told when a SubagentStop hook of the session kept the agent
