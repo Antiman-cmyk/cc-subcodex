@@ -3,8 +3,8 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { recordPath } from '../../hooks/agents'
 import { findCodex, keysOf, sandboxChoice, skillRoots } from '../../hooks/codex-home'
-import { hostCommand, hostRun, isAbsolute, isWindows, learnSystem } from '../../hooks/host'
-import { encoded, literal, pwsh } from '../../hooks/windows'
+import { hostCommand, isAbsolute, isWindows, learnSystem } from '../../hooks/host'
+import { encoded, literal } from '../../hooks/windows'
 
 // The mod on each system: how it knows which, the commands it runs there,
 // and the paths and variables it reads there.
@@ -64,29 +64,15 @@ describe('the host commands', () => {
     expect(hostCommand(POSIX_SESSION, 'serve', serve).argv.slice(-serve.length)).toEqual(serve)
     // Its stdin is the server's.
     expect(hostCommand(POSIX_SESSION, 'serve', serve).stdin).toBeUndefined()
-    expect(hostCommand(POSIX_SESSION, 'sleep', ['2'])).toEqual({ argv: ['/bin/sleep', '2'] })
-    expect(hostCommand(POSIX_SESSION, 'noop')).toEqual({ argv: ['/usr/bin/true'] })
     expect(hostCommand(POSIX_SESSION, 'version', ['/bin/codex'])).toEqual({ argv: ['/bin/codex', '--version'] })
     expect(hostCommand(POSIX_SESSION, 'find', ['/bin/zsh'])).toEqual({ argv: ['/bin/zsh', '-lc', 'command -v codex'] })
-    expect(hostCommand(POSIX_SESSION, 'remove', ['/a', '/b'])).toEqual({ argv: ['/bin/rm', '-f', '/a', '/b'] })
-    expect(hostCommand(POSIX_SESSION, 'leave', ['/h/run/x.pid'])).toEqual({ argv: ['/bin/rm', '-f', '/h/run/x.pid'] })
-  })
-
-  test('an operation with nothing to do on a system is not run', async () => {
-    expect(hostCommand(windowsOf(), 'leave', ['C:\\h\\run\\x.pid'])).toEqual({ argv: [] })
-    const session = { plugin: windowsOf().plugin, process: { run: async () => Promise.reject(new Error('run')) } } as unknown as EngineInterface
-    expect((await hostRun(session, 'leave', ['C:\\h\\run\\x.pid'])).exitCode).toBe(0)
   })
 
   test('on Windows they are PowerShell 7 scripts, their arguments PowerShell literals', () => {
-    const { argv } = hostCommand(windowsOf(), 'sleep', ['C:\\a b\\x'])
-    expect(argv.slice(0, -1)).toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
-    expect(decoded(argv.at(-1) ?? '')).toContain("$a = @('C:\\a b\\x')")
-    const removed = hostCommand(windowsOf(), 'remove', ['C:\\a.json', 'C:\\b.json'])
-    expect(removed.stdin).toBe('C:\\a.json\nC:\\b.json\n')
-    // A longer script goes on stdin, its arguments with it, and the command line stays short.
-    const look = hostCommand(windowsOf(), 'look', ['C:\\Users\\p\\.claude\\subcodex'])
-    expect(look.stdin).toContain("$a = @('C:\\Users\\p\\.claude\\subcodex')")
+    // A script goes on stdin, its arguments with it, and the command line stays short.
+    const look = hostCommand(windowsOf(), 'look', ["C:\\Users\\it's ‘p’\\.claude\\subcodex"])
+    expect(look.argv.slice(0, -1)).toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+    expect(look.stdin).toContain("$a = @('C:\\Users\\it''s ‘‘p’’\\.claude\\subcodex')")
     expect(look.argv.join(' ').length).toBeLessThan(1_000)
     // The server's helper takes its script and arguments on stdin up to a NUL, and the rest of its stdin is the
     // server's: the command line stays within the 8,191 characters cmd takes, as for the Microsoft Store's PowerShell.
@@ -96,12 +82,6 @@ describe('the host commands', () => {
     expect(serve.stdin?.indexOf('\0')).toBe((serve.stdin?.length ?? 0) - 1)
     expect(decoded(serve.argv.at(-1) ?? '')).toContain('-gt 0')
     expect(serve.argv.join(' ').length).toBeLessThan(1_000)
-  })
-
-  test('a PowerShell command carries its script encoded and its arguments as literals', () => {
-    const script = decoded(pwsh('exit 0', ['C:\\a b\\x', "it's ‘quoted’"]).at(-1) ?? '')
-    expect(script).toContain("$a = @('C:\\a b\\x', 'it''s ‘‘quoted’’')")
-    expect(script.endsWith('\nexit 0')).toBe(true)
   })
 
   test('encodes any text as UTF-16LE in base64', () => {

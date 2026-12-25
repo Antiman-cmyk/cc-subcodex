@@ -5,6 +5,7 @@ of the person's own Claude Code or Codex is read or written.
 """
 from __future__ import annotations
 
+import datetime
 import glob
 import json
 import os
@@ -98,10 +99,10 @@ class Session:
                 usage = m.get('usage') or {}
                 for block in m.get('content') if isinstance(m.get('content'), list) else []:
                     if block.get('type') == 'text' and r['type'] == 'assistant':
-                        rows.append({'kind': 'text', 'by': m.get('model'), 'text': block['text'], 'tokens': sum(usage.get(k) or 0 for k in TOKENS)})
+                        rows.append({'kind': 'text', 'by': m.get('model'), 'text': block['text'], 'tokens': sum(usage.get(k) or 0 for k in TOKENS), 'at': _seconds(r)})
                     elif block.get('type') == 'tool_use':
                         calls[block['id']] = {'kind': 'call', 'by': m.get('model'), 'name': block['name'], 'input': block['input'],
-                                              'text': '', 'error': None, 'tokens': sum(usage.get(k) or 0 for k in TOKENS)}
+                                              'text': '', 'error': None, 'tokens': sum(usage.get(k) or 0 for k in TOKENS), 'at': _seconds(r)}
                         rows.append(calls[block['id']])
                     elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                         calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
@@ -121,19 +122,26 @@ class Session:
         return '\n'.join(r['text'] for r in (self.rows if rows is None else rows) if r['kind'] == 'text')
 
     def report(self) -> str:
-        """The agent's result: its hand-back's message, else the Agent call's report, else its last words."""
+        """The agent's result: its hand-back's message, else the result its last notification gives."""
         backs = self.calls('SubagentHandback')
         if backs:
             return str(backs[-1]['input'].get('message', ''))
-        for call in self.main:
-            found = re.search(r'The report follows:\n(.*?)\nagentId:', call['text'], re.S)
-            if call['name'] == 'Agent' and found:
-                return '\n'.join(line[2:] if line.startswith('  ') else line for line in found.group(1).split('\n')).strip()
-        said = [r['text'] for r in self.rows if r['kind'] == 'text' and r.get('by') == '<synthetic>']
-        return said[-1].strip() if said else ''
+        return (self.notified() or [''])[-1]
+
+    def notified(self) -> list[str]:
+        """The results in the notifications of agents that finished, as the main session got them, oldest first."""
+        rows = [json.loads(line) for path in glob.glob(f'{self.home}/.claude/projects/*/{self.id}.jsonl')
+                for line in open(path, encoding='utf-8') if '"queue-operation"' in line]
+        return [one.strip() for row in rows if row.get('operation') == 'enqueue'
+                for one in re.findall(r'<result>(.*?)</result>', str(row.get('content')), re.S)]
 
     def traced(self, text: str) -> bool:
         return f'subcodex: {text}' in self.log or text in self.log
+
+
+def _seconds(row: dict) -> float:
+    """When a transcript's row was made."""
+    return datetime.datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
 
 
 def _text(content) -> str:
@@ -258,11 +266,10 @@ def codex_usage(c: 'Case') -> str:
             + (f'; {shown}' if shown else ''))
 
 
-def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', background: bool = False, head: str = '', **more) -> dict:
+def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', head: str = '', **more) -> dict:
     """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` line."""
-    first = head or f'@codex model={model}'
-    return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex',
-                effort=effort, run_in_background=background, **more)
+    first = head or f'@codex model={model} effort={effort}'
+    return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex', **more)
 
 
 # ---------------------------------------------------------------- a case
@@ -341,7 +348,8 @@ def no_claude_spend(c: Case, s: Session, rows=None) -> None:
     c.check(all(r['tokens'] == 0 for r in mine if r.get('by') == '<synthetic>'), "a row of the mod's with no Codex tokens to report records zero tokens")
     c.check(all(not r.get('by') or r['by'] == '<synthetic>' or is_codex_model(r['by']) for r in rows), 'no row was produced by a Claude model')
     priced = [model for line in open(os.path.join(s.folder, 'out.jsonl'), errors='ignore') if '"result"' in line
-              for model in (json.loads(line).get('modelUsage') or {}) if is_codex_model(model)]
+              for model, used in (json.loads(line).get('modelUsage') or {}).items()
+              if is_codex_model(model) or model == 'subcodex-local' and (used.get('outputTokens') or used.get('costUSD'))]
     c.check(not priced, f"Claude Code counts no cost of Codex's tokens ({priced})")
     attempted = sum('[API REQUEST]' in line and 'source=agent:custom:subcodex:codex' in line for line in s.log.splitlines())
     local = sum('local protocol:' in line and 'no Claude request' in line for line in s.log.splitlines())

@@ -2,10 +2,10 @@ import { MESSAGE } from './bridge'
 import { isEditable } from './edits'
 import type { Ev, Limit, Rpc, Tokens } from './types'
 
-/** Per thread: messages that were streamed, and those marked as the final answer. */
-export type Seen = { streamed: Set<string>; closing: Set<string> }
+/** Per turn of a thread: the tokens Codex's context held at its latest request to its model, the size a compaction starts from. */
+export type Seen = { asked: number | undefined }
 
-export const newSeen = (): Seen => ({ streamed: new Set(), closing: new Set() })
+export const newSeen = (asked?: number): Seen => ({ asked })
 
 /** One of Codex's parsed reads of a command: what it reads, lists or searches. */
 export type CommandAction = { type?: string; command?: string; name?: string; path?: string | null; query?: string | null }
@@ -48,35 +48,13 @@ export type Item = {
 }
 
 /** A bracketed line about what Codex did; not Codex's own words. */
-export const aside = (text: string, id?: string): Ev => ({ t: 'text', text: `[${text}]`, id, isAside: true })
+export const aside = (text: string): Extract<Ev, { t: 'text' }> => ({ t: 'text', text: `[${text}]`, isAside: true })
 
-export const cut = (text: string, most: number): string =>
+const cut = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, most)}…` : text
 
 /** How many results of a web search are named. */
 const RESULTS = 5
-
-/** The action Codex's reviewer judged, in a few words. */
-function actionText(action: Record<string, unknown> | undefined): string {
-  switch (action?.type) {
-    case 'command':
-      return `the command \`${cut(String(action.command ?? ''), 200)}\``
-    case 'execve':
-      return `running \`${cut([action.program, ...((action.argv as unknown[] | undefined) ?? [])].join(' '), 200)}\``
-    case 'applyPatch':
-      return `an edit of ${((action.files as unknown[] | undefined) ?? []).join(', ')}`
-    case 'networkAccess':
-      return `network access to ${String(action.host ?? action.target ?? '?')}`
-    case 'mcpToolCall':
-      return `its tool ${String(action.server ?? '?')}.${String(action.toolName ?? '?')}`
-    case 'writeStdin':
-      return 'input to a running command'
-    case 'requestPermissions':
-      return `more permissions${action.reason == null ? '' : ` (${String(action.reason)})`}`
-    default:
-      return 'an action'
-  }
-}
 
 /** What Codex made of a command: what it reads, lists or searches; undefined where it could not tell. */
 export function actionsText(actions: readonly CommandAction[] | null | undefined): string | undefined {
@@ -91,39 +69,46 @@ export function actionsText(actions: readonly CommandAction[] | null | undefined
   return cut(parts.join(', '), 120)
 }
 
-/** One app-server notification about the agent's own thread -> its events. */
+/** The script Codex gave a shell, out of its command line: `/bin/zsh -lc '…'`, on Windows `pwsh.exe -Command '…'`. */
+function scriptOf(command: string): string {
+  const given = /^(?:"[^"]*"|\S+) (?:-l?c|-Command) (.+)$/s.exec(command)?.[1]
+  return given === undefined
+    ? command
+    : given.replace(/'([^']*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|\\(.)/gs, (_, plain, quoted, one) => plain ?? quoted?.replace(/\\(["$`\\])/g, '$1') ?? one)
+}
+
+/** A title for a command: its first line; of lines it is given inline, the file they are written to or the program that runs them. */
+export function titleOf(command: string): string {
+  const [first = '', ...more] = scriptOf(command).trim().split('\n')
+  const at = first.indexOf('<<')
+  const end = /^<<-?\s*['"]?([\w.-]+)/.exec(first.slice(at))?.[1]
+  const lines = end === undefined ? -1 : more.findIndex(line => line.trim() === end)
+  if (lines < 0) return `Run ${cut(more.length === 0 ? first : `${first} …`, 80)}`
+  const runner = first.slice(0, at).split(/[|;&]/).at(-1) ?? ''
+  const program = runner.trim().split(/\s+/).find(word => !/^(env$|\w+=)/.test(word))?.split('/').at(-1) || 'shell'
+  const file = program === 'cat' ? />+\s*(['"]?)(.+?)\1(?=[\s<>|;&]|$)/.exec(first.slice(at - runner.length))?.[2] : undefined
+  return file === undefined ? `Run a ${program} script of ${lines} line${lines === 1 ? '' : 's'}` : `Write ${file}`
+}
+
+/** One app-server notification about the agent's own thread, or about none -> its events. */
 export function fromThread(message: Rpc, seen: Seen): Ev[] {
   const params = message.params ?? {}
   const item = params.item as Item | undefined
-  const { streamed, closing } = seen
 
-  if (message.method === 'item/started' && item?.type === 'agentMessage') {
-    if (item.phase === 'final_answer' && item.delivery !== 'async' && item.id !== undefined) closing.add(item.id)
-    return []
-  }
-  if (message.method === 'item/agentMessage/delta') {
-    const id = String(params.itemId)
-    streamed.add(id)
-    return [{ t: 'text', text: String(params.delta ?? ''), id, ...(closing.has(id) ? { isClosing: true } : {}) }]
-  }
   if (
     message.method === 'item/reasoning/summaryTextDelta' ||
     message.method === 'item/reasoning/textDelta'
   ) {
-    return [{ t: 'thinking', text: String(params.delta ?? ''), id: String(params.itemId) }]
+    return [{ t: 'thinking', text: String(params.delta ?? '') }]
   }
-  if (message.method === 'item/started' && item?.type === 'reasoning') return [{ t: 'responding' }]
+  if (message.method === 'item/started' && (item?.type === 'reasoning' || item?.type === 'agentMessage')) return [{ t: 'responding' }]
   if (message.method === 'item/started' && item?.type === 'commandExecution') {
     const description = actionsText(item.commandActions)
     return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]
   }
-  if (message.method === 'item/completed' && item !== undefined) return completedItem(item, streamed)
+  if (message.method === 'item/completed' && item !== undefined) return completedItem(item, seen)
   if (message.method === 'item/commandExecution/outputDelta') {
     return [{ t: 'cmd_output', id: String(params.itemId ?? ''), text: String(params.delta ?? '') }]
-  }
-  if (message.method === 'thread/tokenUsage/updated') {
-    const { tokens, used } = usageOf(params)
-    return [{ t: 'usage', tokens, used }]
   }
   if (message.method === 'turn/plan/updated') {
     const steps = (params.plan ?? []) as { step?: string; status?: string }[]
@@ -134,22 +119,6 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
     )
     const why = params.explanation == null || params.explanation === '' ? '' : ` ${String(params.explanation)}`
     return [{ t: 'text', text: `[Codex's plan]${why}\n${lines.join('\n')}`, isAside: true }]
-  }
-  if (message.method === 'item/autoApprovalReview/completed') {
-    // Codex's reviewer judged a request for leave. (`guardianWarning` repeats it.)
-    const review = (params.review ?? {}) as { status?: string; riskLevel?: string | null; rationale?: string | null }
-    const verdict =
-      review.status === 'approved'
-        ? 'allowed'
-        : review.status === 'denied'
-          ? 'refused'
-          : review.status === 'timedOut'
-            ? 'did not answer in time on'
-            : undefined
-    if (verdict === undefined) return []
-    const risk = review.riskLevel == null ? '' : ` (risk ${review.riskLevel})`
-    const why = review.rationale == null || review.rationale === '' ? '' : `: ${cut(review.rationale, 300)}`
-    return [aside(`Codex's own reviewer ${verdict} ${actionText(params.action as Record<string, unknown>)}${risk}${why}`)]
   }
   if (message.method === 'hook/completed') {
     // A hook of Codex's config ran: how it ended, and what it said.
@@ -167,7 +136,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
       .filter(entry => (entry.text ?? '') !== '')
       .map(entry => `\n- ${entry.kind ?? 'output'}: ${cut(entry.text ?? '', 300)}`)
     if (hook.status === 'completed' && said.length === 0) return []
-    return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`, hook.id)]
+    return [aside(`Codex's ${name} hook${label} ${ended}${said.join('')}`)]
   }
   if (message.method === 'model/rerouted') {
     return [
@@ -190,7 +159,12 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
   }
   if (message.method === 'warning') {
     const said = String(params.message ?? '')
-    return [{ t: 'text', text: `[Codex warning: ${said}]`, isAside: true, once: said }]
+    return [{ ...aside(`Codex warning: ${said}`), once: said }]
+  }
+  if (message.method === 'configWarning') {
+    const said = String(params.summary ?? '')
+    const details = params.details == null || params.details === '' ? '' : ` ${cut(String(params.details), 300)}`
+    return [{ ...aside(`Codex config warning: ${said}${details}`), once: said }]
   }
   if (message.method === 'error') {
     // Errors the server retries itself are not shown.
@@ -213,7 +187,7 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
  * A completed item of the agent's own thread -> its events. Every kind of item
  * Codex's server reports (the 19 of Codex 0.179) is named here.
  */
-function completedItem(item: Item, streamed: Set<string>): Ev[] {
+function completedItem(item: Item, { asked }: Seen): Ev[] {
   switch (item.type) {
     // Shown otherwise: the task as the agent was given it, context a hook of
     // Codex's added, thinking as it streamed, a tool of the mod's (as Codex
@@ -229,11 +203,11 @@ function completedItem(item: Item, streamed: Set<string>): Ev[] {
     case 'agentMessage':
       // A message Codex sent while it works goes to the agent's caller, as message_parent's do.
       if (item.delivery === 'async') return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
-      return streamed.has(item.id ?? '')
-        ? []
-        : [{ t: 'text', text: item.text ?? '', id: item.id, ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
-    case 'commandExecution':
-      return [{ t: 'cmd_done', id: item.id ?? '', output: item.aggregatedOutput ?? '', exitCode: item.exitCode ?? null }]
+      return [{ t: 'text', text: item.text ?? '', ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
+    case 'commandExecution': {
+      const output = item.status === 'declined' ? 'The command was declined: it did not run.' : item.aggregatedOutput ?? ''
+      return [{ t: 'cmd_done', id: item.id ?? '', output, exitCode: item.exitCode ?? null }]
+    }
     case 'fileChange': {
       const changes = item.changes ?? []
       const id = item.id ?? ''
@@ -267,7 +241,7 @@ function completedItem(item: Item, streamed: Set<string>): Ev[] {
     case 'mcpToolCall': {
       const asked = cut(JSON.stringify(item.arguments ?? {}), 300)
       const failed = item.status === 'failed' ? ` failed: ${item.error?.message ?? 'no reason given'}` : ''
-      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`, item.id)]
+      return [aside(`Codex used its own tool ${item.server ?? '?'}.${item.tool ?? '?'} ${asked}${failed}`)]
     }
     case 'webSearch': {
       const what =
@@ -281,20 +255,20 @@ function completedItem(item: Item, streamed: Set<string>): Ev[] {
         .slice(0, RESULTS)
         .map(one => `\n- ${one.title ?? one.url} ${one.title === undefined ? '' : `(${one.url})`}`.trimEnd())
       const more = (item.results ?? []).length - found.length
-      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`, item.id)]
+      return [aside(`Codex ${what}${found.length === 0 ? '' : `; it found:${found.join('')}${more > 0 ? `\n- and ${more} more` : ''}`}`)]
     }
     case 'plan':
-      return (item.text ?? '') === '' ? [] : [{ t: 'text', text: `[Codex's plan]\n${item.text}`, id: item.id, isAside: true }]
+      return (item.text ?? '') === '' ? [] : [{ t: 'text', text: `[Codex's plan]\n${item.text}`, isAside: true }]
     case 'imageView':
-      return [aside(`Codex looked at the image ${item.path ?? '?'}`, item.id)]
+      return [aside(`Codex looked at the image ${item.path ?? '?'}`)]
     case 'imageGeneration': {
       const about = item.revisedPrompt == null ? '' : `: ${cut(item.revisedPrompt, 200)}`
-      return [aside(item.savedPath == null ? `Codex generated an image${about}` : `Codex generated an image, saved at ${item.savedPath}${about}`, item.id)]
+      return [aside(item.savedPath == null ? `Codex generated an image${about}` : `Codex generated an image, saved at ${item.savedPath}${about}`)]
     }
     case 'sleep':
-      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`, item.id)]
+      return [aside(`Codex waited ${Math.round((item.durationMs ?? 0) / 1000)} s`)]
     case 'contextCompaction':
-      return [{ t: 'compacted' }]
+      return [aside(`Codex compacted its own context${asked === undefined ? '' : `, at about ${Math.round(asked / 1000)}k tokens`}`)]
     // Never seen on the mod's threads (it starts no review, and Codex reports
     // the output of its tools otherwise), and kinds a later Codex adds: nothing.
     case 'functionCallOutput':
@@ -319,34 +293,18 @@ export function usageOf(params: Record<string, unknown>): { tokens: number; used
   }
 }
 
-/** One app-server notification about no thread (usage limits, config warnings) -> events. */
-export function fromServer(message: Rpc): Ev[] {
-  const params = message.params ?? {}
-  if (message.method === 'account/rateLimits/updated') {
-    const snapshot = (params.rateLimits ?? {}) as Record<string, unknown>
-    const name = (snapshot.limitName ?? undefined) as string | undefined
-    const limits: Limit[] = []
-    for (const key of ['primary', 'secondary']) {
-      const one = snapshot[key] as
-        | { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null }
-        | null
-        | undefined
-      if (typeof one?.usedPercent !== 'number') continue
-      limits.push({
-        name,
-        minutes: one.windowDurationMins ?? undefined,
-        resetsAt: one.resetsAt ?? undefined,
-        used: one.usedPercent,
-      })
-    }
-    return limits.length === 0 ? [] : [{ t: 'limits', limits }]
-  }
-  if (message.method === 'configWarning') {
-    const said = String(params.summary ?? '')
-    const details = params.details == null || params.details === '' ? '' : ` ${cut(String(params.details), 300)}`
-    return [{ t: 'text', text: `[Codex config warning: ${said}${details}]`, isAside: true, once: said }]
-  }
-  return []
+/** The usage limits of the person's Codex account a notification gives (`account/rateLimits/updated`). */
+export function limitsOf(params: Record<string, unknown>): Limit[] {
+  const snapshot = (params.rateLimits ?? {}) as Record<string, unknown>
+  const name = (snapshot.limitName ?? undefined) as string | undefined
+  return ['primary', 'secondary'].flatMap(key => {
+    const one = snapshot[key] as
+      | { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null }
+      | null
+      | undefined
+    if (typeof one?.usedPercent !== 'number') return []
+    return [{ name, minutes: one.windowDurationMins ?? undefined, resetsAt: one.resetsAt ?? undefined, used: one.usedPercent }]
+  })
 }
 
 /**

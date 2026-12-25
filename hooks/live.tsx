@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { LIVE_CHARS } from './config'
+import { LIVE_CHARS, OWN_CALL } from './config'
 
 // The output of Codex's commands while they run, drawn under each running
 // command row (Bash or PowerShell) of a Codex agent; the row's result shows
-// the whole output once the command ends.
+// the command's output once it ends.
 
 /** The latest output of each running mirrored command, by its row's tool_use_id. */
 const live = atom({ plugin: 'subcodex', key: 'live' } as const, {})
@@ -44,8 +44,7 @@ export function lastLines(text: string): string[] {
 }
 
 export function registerLive(on: Parameters<Register>[0]): void {
-  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    if ((e.props.tool !== 'Bash' && e.props.tool !== 'PowerShell') || !e.props.isRunning) return next(e)
+  on('ui.render', { component: 'ToolUse', props: { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL, isRunning: true } }, async ($, e, next) => {
     const output = (await read($, live))[e.props.tool_use_id]
     const lines = output === undefined ? [] : lastLines(output)
     if (lines.length === 0) return next(e)

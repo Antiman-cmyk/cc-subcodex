@@ -45,12 +45,16 @@ exit $code`
 // `/subcodex`. Script arguments: $0 the mod's folder; `PRUNE` also $1, an age
 // in days.
 
+/** A shell function: the session files in the mod's Codex home (`$home`), one per line, or what `find` does with them. */
+const SESSIONS = `sessions() { find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' "$@" 2>/dev/null; }`
+
 /** Counts what is kept, one `name=value` per line; `servers` counts those running. */
 const LOOK = `${ALIVE}
+${SESSIONS}
 home="$0/codex-home"
 [ -d "$0" ] && echo "kept=yes"
-echo "sessions=$(find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' 2>/dev/null | wc -l | tr -d ' ')"
-echo "oldest=$(find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' 2>/dev/null | sed 's|.*/rollout-||' | sort | head -1 | cut -c1-10)"
+echo "sessions=$(sessions | wc -l | tr -d ' ')"
+echo "oldest=$(sessions | sed 's|.*/rollout-||' | sort | head -1 | cut -c1-10)"
 echo "size=$(du -sh "$0" 2>/dev/null | cut -f1 | tr -d ' ')"
 ls "$home"/*.sqlite >/dev/null 2>&1 && echo "state=$(du -ch "$home"/*.sqlite* 2>/dev/null | tail -1 | cut -f1 | tr -d ' ')"
 echo "records=$(find "$0/agents" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
@@ -64,10 +68,11 @@ echo "servers=$servers"`
  * Removes session files older than $1 days; prints the count, then the
  * session files left, one per line.
  */
-const PRUNE = `home="$0/codex-home"
-find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' -mmin +"$(( $1 * 1440 ))" -print -delete 2>/dev/null | wc -l | tr -d ' '
+const PRUNE = `${SESSIONS}
+home="$0/codex-home"
+sessions -mmin +"$(( $1 * 1440 ))" -print -delete | wc -l | tr -d ' '
 find "$home/sessions" -mindepth 1 -type d -empty -delete 2>/dev/null
-find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' 2>/dev/null
+sessions
 exit 0`
 
 /** Removes the mod's folder (only a path ending in `DATA_DIR`). */
@@ -79,14 +84,9 @@ const sh = (script: string) => (args: readonly string[]) => ({ argv: ['/bin/sh',
 
 export const POSIX: Host = {
   serve: sh(SERVE),
-  // A stopped server's pid file.
-  leave: ([pid = '']) => ({ argv: ['/bin/rm', '-f', pid] }),
   look: sh(LOOK),
   prune: sh(PRUNE),
   wipe: sh(WIPE),
-  remove: paths => ({ argv: ['/bin/rm', '-f', ...paths] }),
-  sleep: ([seconds = '1']) => ({ argv: ['/bin/sleep', seconds] }),
-  noop: () => ({ argv: ['/usr/bin/true'] }),
   version: ([bin = 'codex']) => ({ argv: [bin, '--version'] }),
   // The login shell's PATH.
   find: ([shell = '/bin/sh']) => ({ argv: [shell, '-lc', 'command -v codex'] }),

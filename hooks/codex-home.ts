@@ -25,7 +25,7 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
     })
     const path = asked?.stdout.trim().split('\n').pop()?.trim() ?? ''
     if (isAbsolute(path)) bin = path
-    settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`))
+    settings = defaultsOf(await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => ''))
     // The models Codex lists, from its cache, and those of them that offer persistent effort.
     const cache = JSON.parse(
       await $.fs.read(`${home}/${OWN_CODEX_HOME}/models_cache.json`),
@@ -42,26 +42,24 @@ export async function findCodex($: EngineInterface): Promise<Codex> {
   return found
 }
 
+/** A JSON file's value; undefined where there is none, or it cannot be read. */
+export async function jsonOf<T>($: EngineInterface, path: string): Promise<T | undefined> {
+  try {
+    return JSON.parse(await $.fs.read(path)) as T
+  } catch {
+    return undefined
+  }
+}
+
 /** The person's Codex login (access token and account), read for a server; never stored or logged. */
 export async function loginOf(
   $: EngineInterface,
   home: string,
-): Promise<
-  | { accessToken: string; chatgptAccountId: string; chatgptPlanType: null }
-  | undefined
-> {
-  try {
-    const auth = JSON.parse(await $.fs.read(`${home}/${OWN_CODEX_HOME}/auth.json`)) as {
-      tokens?: { access_token?: string; account_id?: string }
-    }
-    const accessToken = auth.tokens?.access_token
-    const chatgptAccountId = auth.tokens?.account_id
-    return accessToken === undefined || chatgptAccountId === undefined
-      ? undefined
-      : { accessToken, chatgptAccountId, chatgptPlanType: null }
-  } catch {
-    return undefined
-  }
+): Promise<{ accessToken: string; chatgptAccountId: string; chatgptPlanType: null } | undefined> {
+  const auth = await jsonOf<{ tokens?: { access_token?: string; account_id?: string } }>($, `${home}/${OWN_CODEX_HOME}/auth.json`)
+  const accessToken = auth?.tokens?.access_token
+  const chatgptAccountId = auth?.tokens?.account_id
+  return accessToken === undefined || chatgptAccountId === undefined ? undefined : { accessToken, chatgptAccountId, chatgptPlanType: null }
 }
 
 /** How many more brackets and braces a line opens than it closes, outside strings and comments. */
@@ -274,12 +272,8 @@ async function projectOf($: EngineInterface): Promise<string> {
 async function pluginSwitches($: EngineInterface, home: string, project: string): Promise<Record<string, boolean>> {
   const switches: Record<string, boolean> = {}
   for (const path of [`${home}/.claude/settings.json`, `${project}/.claude/settings.json`, `${project}/.claude/settings.local.json`]) {
-    try {
-      const settings = JSON.parse(await $.fs.read(path)) as { enabledPlugins?: Record<string, unknown> }
-      for (const [name, isOn] of Object.entries(settings.enabledPlugins ?? {})) switches[name] = isOn !== false
-    } catch {
-      // No such settings, or none readable.
-    }
+    const settings = await jsonOf<{ enabledPlugins?: Record<string, unknown> }>($, path)
+    for (const [name, isOn] of Object.entries(settings?.enabledPlugins ?? {})) switches[name] = isOn !== false
   }
   return switches
 }
@@ -330,27 +324,12 @@ export async function keepInstructions(
 
 /**
  * The Claude Code instructions a subagent would have in its context: the
- * files the engine loaded for this session, else the CLAUDE.md files of its
- * project.
+ * files the engine loaded for this session.
  */
-export async function claudeInstructions($: EngineInterface, home: string): Promise<string[]> {
-  const framed = (path: string, text: string): string =>
-    `Instructions the Claude Code session has in ${path} (written for Claude Code; follow what applies to your task):\n${text}`
-  const loaded = await read($, instructions).catch(() => null)
-  if (loaded !== null) {
-    return loaded.filter(file => file.content.trim() !== '').map(file => framed(file.path, file.content.trim()))
-  }
-  const project = await projectOf($)
-  const parts: string[] = []
-  for (const path of [`${home}/.claude/CLAUDE.md`, `${project}/CLAUDE.md`, `${project}/.claude/CLAUDE.md`]) {
-    try {
-      const text = (await $.fs.read(path)).trim()
-      if (text !== '') parts.push(framed(path, text))
-    } catch {
-      // No such file.
-    }
-  }
-  return parts
+export async function claudeInstructions($: EngineInterface): Promise<string[]> {
+  const loaded = (await read($, instructions).catch(() => null)) ?? []
+  return loaded.filter(file => file.content.trim() !== '').map(file =>
+    `Instructions the Claude Code session has in ${file.path} (written for Claude Code; follow what applies to your task):\n${file.content.trim()}`)
 }
 
 /** What of the person's Codex home the mod's lacks (`SHARED`): the links a server's start could not make. */

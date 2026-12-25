@@ -21,7 +21,7 @@ const MESSAGE_TOOL = {
   type: 'function',
   name: MESSAGE,
   description:
-    'Send a short message to the agent that delegated this task, while you keep working. It does not wait: a reply, if one comes, arrives later as a new user message. For something that agent must know now, or a question you cannot settle yourself; your final report still goes in your final message.',
+    'Send a short message to the agent that delegated this task, while you keep working. It does not wait: a reply, if one comes, arrives later as a new user message. For something that agent must know now, or a question you cannot settle yourself.',
   inputSchema: {
     type: 'object',
     properties: { message: { type: 'string' } },
@@ -87,10 +87,8 @@ export function toolsFor(schema: Record<string, unknown> | undefined, tools: rea
 
 /** Developer instructions for a new thread: its place in the Claude session. */
 export const CODEX_BRIEF = [
-  'You are working as a delegated agent inside a Claude Code session: another agent gave you this task and will read only your final message, so end with a report of what you did and what you found.',
+  'You are working as a delegated agent inside a Claude Code session: the user here is another agent, which gave you this task and gets your final message as the result.',
   "Besides your own tools you can use what that session has connected and you do not have, its MCP servers, connectors and plugins' tools: they are among your deferred tools, one namespace per connection (`claude_<connection>`), and your tool search finds them.",
-  'While you work, that agent may send you a message; it arrives as a new user message, and you take it into account. You can send it one with `message_parent`, which does not wait for an answer: use it sparingly, for something it must know before you finish.',
-  'If you cannot go on without an answer, a decision or an approval from that agent (leave your own approval reviewer refused, say), do not guess and do not work around it: end your turn with the question as your final message, saying what you found and what you need, and for an approval the exact action and its risk. Its reply arrives as your next message, in this same conversation.',
 ].join(' ')
 
 /**
@@ -121,40 +119,36 @@ export function imagesOf(result: unknown): string[] {
   })
 }
 
+/** The answer to a tool call of Codex's, as app-server takes it. */
+export const toolAnswer = (text: string, isDone: boolean, images: string[] = []): Record<string, unknown> => ({
+  contentItems: [{ type: 'inputText', text }, ...images.map(imageUrl => ({ type: 'inputImage', imageUrl }))],
+  success: isDone,
+})
+
 /** Runs a call of one of the session's tools for Codex: its text, and the images it gave. */
 export async function runForCodex(
   $: EngineInterface,
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ text: string; images: string[]; isDone: boolean }> {
-  let text: string
-  let images: string[] = []
-  let isDone = false
-  if (!isOffered(name)) {
-    text = `${name} is not offered to Codex: it is given what the Claude session has connected (MCP servers, connectors, plugins' tools), and has its own tools for the rest.`
-  } else {
-    try {
-      // A call a deny rule of the session's settings covers is refused, not run.
-      const checked = await $.tool.check({ tool: name, input: own(args) })
-      const ran = checked.decision === 'deny' && checked.rule !== undefined
-        ? { deny: checked.reason ?? `the rule ${checked.rule}` }
-        : await $.tool.call({ ...own(args), tool: name } as never)
-      if (ran.deny !== undefined) {
-        text = `The Claude session did not allow this call: ${ran.deny}`
-      } else {
-        isDone = ran.isError !== true
-        images = imagesOf(ran.result)
-        text =
-          ran.text ??
-          (typeof ran.result === 'string' ? ran.result : JSON.stringify(ran.result ?? ''))
-      }
-    } catch (error) {
-      text = `The call could not be made: ${String(error)}`
-    }
-  }
-  return {
+  const gave = (text: string, isDone = false, images: string[] = []) => ({
     text: text.length > TOOL_RESULT_CHARS ? `${text.slice(0, TOOL_RESULT_CHARS)}\n[cut]` : text,
     images,
     isDone,
+  })
+  if (!isOffered(name)) {
+    return gave(`${name} is not offered to Codex: it is given what the Claude session has connected (MCP servers, connectors, plugins' tools), and has its own tools for the rest.`)
+  }
+  try {
+    // A call a deny rule of the session's settings covers is refused, not run.
+    const checked = await $.tool.check({ tool: name, input: own(args) })
+    const ran = checked.decision === 'deny' && checked.rule !== undefined
+      ? { deny: checked.reason ?? `the rule ${checked.rule}` }
+      : await $.tool.call({ ...own(args), tool: name } as never)
+    if (ran.deny !== undefined) return gave(`The Claude session did not allow this call: ${ran.deny}`)
+    const text = ran.text ?? (typeof ran.result === 'string' ? ran.result : JSON.stringify(ran.result ?? ''))
+    return gave(text, ran.isError !== true, imagesOf(ran.result))
+  } catch (error) {
+    return gave(`The call could not be made: ${String(error)}`)
   }
 }

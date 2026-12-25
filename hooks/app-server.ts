@@ -8,8 +8,8 @@ import {
   SHARED,
   WRITE_CHARS,
 } from './config'
-import { checkShared, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
-import { hostCommand, hostRun } from './host'
+import { checkShared, jsonOf, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
+import { hostCommand, isWindows } from './host'
 import { trace } from './log'
 import type { Conn, Rpc } from './types'
 
@@ -38,12 +38,7 @@ let version: string | undefined
 
 /** The mod's version, from its plugin.json; read once. */
 async function versionOf($: EngineInterface): Promise<string> {
-  if (version !== undefined) return version
-  try {
-    const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version?: unknown }
-    if (typeof manifest.version === 'string') version = manifest.version
-  } catch {
-  }
+  version ??= (await jsonOf<{ version?: string }>($, `${$.plugin.root}/.claude-plugin/plugin.json`))?.version
   return version ?? 'unknown'
 }
 
@@ -69,7 +64,7 @@ export async function send($: EngineInterface, conn: Conn, message: Rpc): Promis
 }
 
 /** The next message the server wrote; undefined once it has ended. */
-export async function readMessage(conn: Conn): Promise<Rpc | undefined> {
+async function readMessage(conn: Conn): Promise<Rpc | undefined> {
   for (;;) {
     const at = conn.partial.indexOf('\n')
     if (at >= 0) {
@@ -84,11 +79,8 @@ export async function readMessage(conn: Conn): Promise<Rpc | undefined> {
     }
     if (conn.hasEnded) return undefined
     const piece = await conn.next()
-    if (piece.done === true || piece.value === undefined) {
-      conn.hasEnded = true
-      continue
-    }
-    if (piece.value.stream === 'stdout') conn.partial += piece.value.text
+    if (piece === undefined) conn.hasEnded = true
+    else conn.partial += piece
   }
 }
 
@@ -118,7 +110,7 @@ export async function pump(conn: Conn): Promise<boolean> {
     const waiter = message.id !== undefined && message.method === undefined ? conn.waiting.get(message.id) : undefined
     if (waiter !== undefined) {
       conn.waiting.delete(message.id as number | string)
-      waiter(message)
+      await waiter(message)
       return true
     }
     if (conn.route === undefined) conn.held.push(message)
@@ -164,38 +156,19 @@ export async function openConn($: EngineInterface, bin: string, home: string): P
     if (conn.isUp || conn.isStopped || tries === 3) return conn
     trace($, `app-server gave no answer (try ${tries}); starting it again`)
     await closeConn($, conn, false)
-    await hostRun($, 'sleep', [String(tries)]).catch(() => undefined)
+    await $.clock.sleep(tries * 1000).catch(() => undefined)
   }
 }
 
-/** Starts an app-server on the mod's Codex home, logs it in and gives it Claude's skills. */
-async function openOnce($: EngineInterface, bin: string, home: string): Promise<Conn> {
-  const name = Math.random().toString(36).slice(2, 12)
-  const pidFile = `${home}/${RUN_DIR}/${name}.pid`
-  const config = await $.fs.read(`${home}/${OWN_CODEX_HOME}/config.toml`).catch(() => '')
-  const written = `${home}/${CODEX_HOME}/config.toml.${name}`
-  const own = `${home}/${OWN_CODEX_HOME}`
-  const homes = { own: [own, await resolvedPath($, own)], mod: await resolvedPath($, `${home}/${CODEX_HOME}`) }
-  await $.fs.write(written, ownConfig(config, homes)).catch(() => undefined)
-  const serve = hostCommand($, 'serve', [
-    pidFile,
-    `${home}/${CODEX_HOME}`,
-    `${home}/${OWN_CODEX_HOME}`,
-    written,
-    ...SHARED,
-    '--',
-    bin,
-    ...SERVER_ARGS,
-    ...sandboxChoice($, config),
-  ])
+/** A connection with no server yet, which `pidFile` is to name. */
+export function newConn($: EngineInterface, pidFile: string): Conn {
   const conn: Conn = {
-    home,
     child: undefined,
     next: async () => {
-      if (conn.child === undefined) return { done: true }
+      if (conn.child === undefined) return undefined
       const piece = await $.process.read({ token: conn.child })
-      if ('exit' in piece) return { done: true }
-      return { value: { stream: piece.stream, text: 'text' in piece ? piece.text : '' } }
+      if ('exit' in piece) return undefined
+      return piece.stream === 'stdout' && 'text' in piece ? piece.text : ''
     },
     pidFile,
     partial: '',
@@ -209,8 +182,6 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
     turnId: undefined,
     roots: undefined,
     contextTokens: undefined,
-    warned: new Set(),
-    steers: new Map(),
     isUp: false,
     isLoggedIn: false,
     loginError: undefined,
@@ -219,9 +190,24 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
     sending: Promise.resolve(),
     subs: new Map(),
   }
+  return conn
+}
+
+/** Starts an app-server on the mod's Codex home, logs it in and gives it Claude's skills. */
+async function openOnce($: EngineInterface, bin: string, home: string): Promise<Conn> {
+  const name = Math.random().toString(36).slice(2, 12)
+  const pidFile = `${home}/${RUN_DIR}/${name}.pid`
+  const own = `${home}/${OWN_CODEX_HOME}`
+  const mod = `${home}/${CODEX_HOME}`
+  const config = await $.fs.read(`${own}/config.toml`).catch(() => '')
+  const written = `${mod}/config.toml.${name}`
+  const homes = { own: [own, await resolvedPath($, own)], mod: await resolvedPath($, mod) }
+  await $.fs.write(written, ownConfig(config, homes)).catch(() => undefined)
+  const serve = hostCommand($, 'serve', [pidFile, mod, own, written, ...SHARED, '--', bin, ...SERVER_ARGS, ...sandboxChoice($, config)])
+  const conn = newConn($, pidFile)
   // The connection is returned even when start-up fails, so that it is closed.
   try {
-    conn.child = (await $.process.open({ argv: serve.argv, env: { CODEX_HOME: `${home}/${CODEX_HOME}` } })).token
+    conn.child = (await $.process.open({ argv: serve.argv, env: { CODEX_HOME: mod } })).token
     // The helper's own script, where it takes it on stdin, comes before the server's messages.
     if (serve.stdin !== undefined) await $.process.send({ token: conn.child, text: serve.stdin })
     const greeted = await request($, conn, 'initialize', {
@@ -248,8 +234,8 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
   } catch (error) {
     conn.hasEnded = true
     conn.isUp = false
-    // A stopped agent's `$` calls all fail; a server that ended by itself leaves them working, and is retried.
-    conn.isStopped = isAbort(error) && !(await hostRun($, 'noop').then(() => true, () => false))
+    // A stopped agent's waits are refused; a server that ended by itself leaves them working, and is retried.
+    conn.isStopped = isAbort(error) && !(await $.clock.sleep(0).then(() => true, () => false))
   }
   return conn
 }
@@ -268,7 +254,7 @@ export async function closeConn(
     }).catch(() => undefined)
   }
   conn.hasEnded = true
-  // Ending the server's tree can last until the session's exit.
-  await hostRun($, 'leave', [conn.pidFile]).catch(() => undefined)
+  // Before the server: ending its tree can last until the session's exit. On Windows the file goes with the server's helper.
+  if (!isWindows($)) await $.fs.remove(conn.pidFile).catch(() => undefined)
   if (conn.child !== undefined) await $.process.close({ token: conn.child }).catch(() => undefined)
 }

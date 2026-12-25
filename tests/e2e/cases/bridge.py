@@ -6,8 +6,8 @@ import random
 import struct
 import zlib
 
-from ..harness import STAMP, Case, case, claude, codex_task, codex_threads
-from ..mocks import answer, outputs, use
+from ..harness import COMMAND_ROW, STAMP, Case, case, claude, codex_task, codex_threads
+from ..mocks import answer, outputs, pause, run_for, use
 
 # The namespace Codex is given the fixture's tools in, and its picture tool.
 STAMP_NAMESPACE = 'claude_subcodex-fixture'
@@ -53,6 +53,16 @@ def bridge_auto(c: Case):
     claude_rows = [r.get('name') for r in s.rows if str(r.get('by', '')).startswith('claude-')]
     c.check(claude_rows == [], f'no Claude request in the agent ({claude_rows})')
     c.check(stamp in s.report(), 'Codex used what the tool returned')
+
+
+@case
+def bridge_beside_command(c: Case):
+    c.plain()
+    # Codex starts a long command and, further on in the same response, calls the session's tool: it waits on both.
+    codex = [[run_for('sleep 15; echo END', 2000), pause(1), use('stamp', namespace=STAMP_NAMESPACE, word='W1')], answer('Both are started.')]
+    s = claude(c, [codex_task('Start the long command, and stamp W1.')], codex)
+    rows = s.calls(COMMAND_ROW)
+    c.check(_ran(s, 'STAMP-W1-OK') and rows and 'Still running' in rows[0]['text'], "the tool ran while the command still did: the command's row made way for it")
 
 
 @case

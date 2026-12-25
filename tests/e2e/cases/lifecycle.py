@@ -78,7 +78,7 @@ def _stop() -> list:
 def stop_auto(c: Case):
     c.plain()
     seconds = 4000 + random.randrange(1000)
-    main = [codex_task(f'Run sleep {seconds} and then say done.', background=True), *_stop_steps(seconds), say('STOPPED')]
+    main = [codex_task(f'Run sleep {seconds} and then say done.'), *_stop_steps(seconds), say('STOPPED')]
     s = claude(c, main, [[run(f'sleep {seconds}')], answer('done')], mode='auto')
     c.check(_waited(s, seconds), 'Codex really started the long command')
     c.check(any(call['name'] == 'TaskStop' for call in s.main), 'the main session stopped the agent')
@@ -115,14 +115,13 @@ def worktree_default(c: Case):
 def parallel_default(c: Case):
     c.plain()
     a, b = f'ALPHA-{random.randrange(1000, 9999)}', f'BETA-{random.randrange(1000, 9999)}'
-    main = [[codex_task(f'Run echo {a} and report what it printed.'), codex_task(f'Run echo {b} and report what it printed.')],
-            lambda body: say(f'They reported: {" | ".join(results(body)[-2:])}')]
+    main = [[codex_task(f'Run echo {a} and report what it printed.'), codex_task(f'Run echo {b} and report what it printed.')]]
     codex = {a: [[run(f'echo {a}')], answer(f'It printed {a}.')], b: [[run(f'echo {b}')], answer(f'It printed {b}.')]}
     s = claude(c, main, codex)
     c.check(len(s.agents) == 2, f'two Codex agents ran ({len(s.agents)} found)')
     outputs = [' '.join(call['text'] for call in s.calls(COMMAND_ROW, rows)) for rows in s.agents]
     c.check(sorted((a in o, b in o) for o in outputs) == [(False, True), (True, False)], "each agent's rows hold its own command's output and not the other's")
-    c.check(a in s.result and b in s.result, 'both results reached the main session')
+    c.check(sorted(s.notified()) == [f'It printed {a}.', f'It printed {b}.'], 'both results reached the main session')
     c.check(len({t['id'] for t in codex_threads(c) if t['source'] == 'vscode'}) == 2, 'each ran on a Codex thread of its own')
 
 
@@ -131,7 +130,7 @@ def stop_then_continue(c: Case):
     c.plain()
     word = f'OTTER-{random.randrange(1000, 9999)}'
     seconds = 6000 + random.randrange(1000)
-    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True),
+    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.'),
             *_stop_steps(seconds), *_ask_again(FORGET)]
     s = claude(c, main, [[run(f'sleep {seconds}')], _recall(word)], mode='auto')
     c.check(_waited(s, seconds), 'Codex really started the long command before it was stopped')
@@ -152,7 +151,7 @@ def stop_at_once_then_continue(c: Case):
         # Until the follow-up arrives, Codex is at the long command; then it answers from what it was given.
         return _recall(word)(body) if 'Forget the sleep' in json.dumps(body.get('input', [])) else [run('sleep 600')]
 
-    main = [codex_task(f'Remember the codeword {word}. Then run sleep 600 and then say done.', background=True),
+    main = [codex_task(f'Remember the codeword {word}. Then run sleep 600 and then say done.'),
             *_stop(), *_ask_again(FORGET)]
     s = claude(c, main, [step] * 4, mode='auto')
     c.check(any(call['name'] == 'TaskStop' for call in s.main), 'the main session stopped the agent')
@@ -166,7 +165,7 @@ def killed_then_continue(c: Case):
     c.plain()
     word = f'LYNX-{random.randrange(1000, 9999)}'
     seconds = 7000 + random.randrange(1000)
-    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.', background=True)]
+    main = [codex_task(f'Remember the codeword {word}. Then run sleep {seconds} and then say done.')]
     seen = Watch(f'sleep {seconds}')
     first = claude(c, main, [[run(f'sleep {seconds}')]], mode='auto', **_kill(20, seen))
     seen.stop()

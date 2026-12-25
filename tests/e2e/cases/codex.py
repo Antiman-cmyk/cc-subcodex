@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, metadata, note, patch, run, run_for, search, sh, touch, use, wait_on
+from ..mocks import LINES, answer, metadata, note, patch, pause, run, run_for, search, sh, touch, use, wait_on
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -69,6 +69,16 @@ def context_default(c: Case):
     c.check(not links, "nothing in the mod's Codex home links to the person's config")
 
 
+@case
+def context_excluded(c: Case):
+    c.plain()
+    open(f'{c.folder}/CLAUDE.md', 'w').write('The project codeword is KESTREL-7.\n')
+    os.makedirs(f'{c.home}/.claude', exist_ok=True)
+    json.dump({'claudeMdExcludes': ['**/CLAUDE.md']}, open(f'{c.home}/.claude/settings.json', 'w'))
+    s = claude(c, [codex_task('Say what you were given.')], [answer('Noted.')])
+    asked = json.dumps([r['body'] for r in s.mocks.asked('openai')])
+    c.check('Say what you were given.' in asked and 'KESTREL-7' not in asked, 'an instruction file the settings exclude does not reach Codex')
+
 
 @case
 def context_elsewhere(c: Case):
@@ -91,8 +101,10 @@ def context_elsewhere(c: Case):
     asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
              if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
     c.check(len(asked) == 2, f'each agent asked Codex once ({len(asked)})')
-    c.check(asked and re.search(r'worktrees', asked[0]), 'the first worked in its worktree')
-    c.check(len(asked) > 1 and json.dumps(os.path.normpath(elsewhere))[1:-1] in asked[1], "the second in the @codex line's cwd")
+    named = json.dumps(os.path.normpath(elsewhere))[1:-1]
+    asked.sort(key=lambda text: named in text)
+    c.check(asked and re.search(r'worktrees[\\/]+agent-', asked[0]), 'the first worked in its worktree')
+    c.check(len(asked) > 1 and named in asked[1], "the second in the @codex line's cwd")
     for at, text in enumerate(asked):
         c.check('TREE-OWL-2' in text and 'HEAD-OWL-1' not in text and 'ELSE-OWL-3' not in text,
                 f"agent {at + 1}: the instruction files are the session's, as loaded in its project")
@@ -311,6 +323,20 @@ def _offered(body: dict) -> set[str]:
         if item.get('type') == 'additional_tools':
             walk(item.get('tools'), None)
     return found
+
+
+@case
+def said_at_once(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Go.')], [[note('First I look.'), pause(3), search('the weather'), pause(3), run('echo hi')], answer('All done.')])
+    words = next((r for r in s.rows if r['text'] == 'First I look.'), None)
+    line = next((r for r in s.rows if r['text'].startswith('[Codex searched the web')), None)
+    command = s.calls(COMMAND_ROW)[0]
+    c.check(words and line and words['at'] + 2 < line['at'], 'what Codex says is a row of its own once it is said, seconds before what it does next')
+    c.check(line and line['at'] + 2 < command['at'], 'so is the line about its search, before the command that comes next')
+    c.check(reported(s) == {f'{CODEX}-subcodex': [200, 20]}, f"Codex's tokens are reported once ({reported(s)})")
+    c.check(s.report() == 'All done.', f"the result is Codex's closing message ({s.report()!r})")
+    no_claude_spend(c, s)
 
 
 @case

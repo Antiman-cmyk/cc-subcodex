@@ -11,8 +11,15 @@ export const NO_RESULT = 'Codex ended without submitting a workflow result.'
 
 export type MockRequest =
   | { kind: 'prepare' }
+  | { kind: 'say'; text: string; model: string }
   | { kind: 'call'; name: 'SubagentHandback' | 'SendMessage' | 'StructuredOutput'; input: Record<string, unknown> }
   | { kind: 'error'; message: string }
+
+/**
+ * Whether the engine gives this mod its model requests, the only way to answer
+ * one locally: true once one came, false once a local answer was not taken.
+ */
+export const channel: { isOpen: boolean | undefined } = { isOpen: undefined }
 
 /** One request per agent, held only while its native step is being consumed. */
 export const mockRequests = new Map<string, MockRequest>()
@@ -43,10 +50,9 @@ export function mockResponse(request: MockRequest, stream: boolean, id: string):
       text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: request.message } }),
     }
   }
-  const call = request.kind === 'prepare'
-    ? { name: CHECKPOINT, input: {} }
-    : request
-  const content = { type: 'tool_use', id, name: call.name, input: call.input }
+  const isSaid = request.kind === 'say'
+  const call = request.kind === 'call' ? request : { name: CHECKPOINT, input: {} }
+  const content = isSaid ? { type: 'text', text: request.text } : { type: 'tool_use', id, name: call.name, input: call.input }
   // This is a local protocol acknowledgement, NOT a Claude safety review.
   // Auto mode otherwise labels every mod-authored handback as unreviewed.
   // Only the exact pending native call receives this simulated verdict.
@@ -56,13 +62,13 @@ export function mockResponse(request: MockRequest, stream: boolean, id: string):
   }]
   const usage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
   const message = {
-    id: `msg_${id}`, type: 'message', role: 'assistant', model: SYNTHETIC,
+    id: `msg_${id}`, type: 'message', role: 'assistant', model: isSaid ? request.model : SYNTHETIC,
     content: [content], stop_reason: 'tool_use', stop_sequence: null, usage, safeguard_results,
   }
   const events = [
     { type: 'message_start', message: { ...message, content: [], stop_reason: null } },
-    { type: 'content_block_start', index: 0, content_block: { ...content, input: {} } },
-    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) } },
+    { type: 'content_block_start', index: 0, content_block: isSaid ? { type: 'text', text: '' } : { ...content, input: {} } },
+    { type: 'content_block_delta', index: 0, delta: isSaid ? { type: 'text_delta', text: request.text } : { type: 'input_json_delta', partial_json: JSON.stringify(call.input) } },
     { type: 'content_block_stop', index: 0 },
     { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null, safeguard_results }, usage },
     { type: 'message_stop' },
@@ -80,6 +86,7 @@ export function mockResponse(request: MockRequest, stream: boolean, id: string):
 export function registerModelMock(on: Parameters<Register>[0]): void {
   on('http.fetch', async ($, e, next) => {
     if (next.origin.plugin !== 'engine') return next(e)
+    channel.isOpen ??= true
     const id = requestAgentId(e.init?.headers)
     const agent = id === undefined ? undefined : agents.get(id)
     let body: unknown
@@ -90,7 +97,7 @@ export function registerModelMock(on: Parameters<Register>[0]): void {
     if (agent === undefined || request === undefined || local === undefined) {
       return { deny: 'subcodex: no pending local protocol request; a Claude request will not be sent.' }
     }
-    if (agent.mode === 'auto' && request.kind !== 'prepare' && request.kind !== 'error' &&
+    if (agent.mode === 'auto' && request.kind === 'call' &&
         (!Array.isArray(local.safeguards) || !local.safeguards.some(one => object(one) && one.type === 'dangerous_tool_use'))) {
       return { deny: 'subcodex: this engine did not request the auto-mode protocol; local delivery is unsupported.' }
     }

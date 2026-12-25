@@ -1,35 +1,24 @@
-import type { TurnStepChunk, TurnStepInput } from 'claude-code'
+import type { EngineInterface, TurnStepChunk, TurnStepInput } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
+import { newRun } from '../../hooks/runs'
 import { mirror, takeSpent } from '../../hooks/steps'
-import type { Ev, Run, Tokens } from '../../hooks/types'
+import type { Conn, Ev, Run, Tokens } from '../../hooks/types'
 
 // One step of the agent's transcript, written from Codex's events.
 
 const STEP = { turnId: 'turn-abcdefgh', index: 0, model: '<synthetic>', messageCount: 1, agentId: 'agent-1' } as TurnStepInput
+/** A run with these events to show, and no more to come. */
 const runOf = (events: Ev[]): Run => {
-  let isOver = false
-  return {
-    pull: async () => events.shift() ?? { t: 'done' },
-    push: async ev => {
-      events.push(ev)
-    },
-    isOver: () => isOver,
-    end: () => {
-      isOver = true
-    },
-    buffered: [],
-    tools: new Map(),
-    background: new Map(),
-    edits: new Map(),
-    calls: new Map(),
-    reply: async () => undefined,
-    said: { closing: '', last: '', lastOwn: undefined, lastText: undefined },
-  }
+  const run = newRun({} as EngineInterface, {} as Conn)
+  run.events.push(...events)
+  run.isOver = true
+  return run
 }
-async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean) {
+type Say = (text: string) => AsyncGenerator<TurnStepChunk, boolean>
+async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean, say?: Say) {
   const chunks: TurnStepChunk[] = []
-  const walk = mirror(STEP, 'abc123', run, commandTool, take, isDue)
+  const walk = mirror(STEP, run, commandTool, take, isDue, say)
   for (;;) {
     const next = await walk.next()
     if (next.done === true) return { chunks, result: next.value }
@@ -39,34 +28,33 @@ async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?
 
 describe('a step written from what Codex does', () => {
   test('text up to a command, then the command as a Bash call that waits for its output', async () => {
-    const run = runOf([{ t: 'text', text: 'Running it.', id: 'm1' }, { t: 'cmd', id: 'exec-1', command: 'echo hi' }, { t: 'text', text: 'never reached in this step' }])
+    const run = runOf([{ t: 'text', text: 'Running it.' }, { t: 'cmd', id: 'exec-1', command: 'echo hi' }, { t: 'text', text: 'never reached in this step' }])
     const { chunks, result } = await step(run)
     expect(chunks[0]).toEqual({ kind: 'text', index: 0, text: 'Running it.' })
     expect('ended' in result).toBe(false)
     if ('ended' in result) return
     expect(result.stopReason).toBe('tool_use')
-    expect(result.toolUses).toEqual([{ name: 'Bash', input: { command: 'echo hi', description: 'Run by Codex' } }])
-    // The call is remembered as the mirror of that command, for the hook that answers it.
-    expect([...run.tools.values()]).toEqual(['exec-1'])
+    expect(result.toolUses).toEqual([{ name: 'Bash', input: { command: 'echo hi', description: 'Run echo hi' } }])
+    // The row is remembered with what it shows, for the hook that answers it.
+    expect([...run.rows.values()]).toEqual([{ t: 'cmd', id: 'exec-1', command: 'echo hi' }])
     // A step the mod wrote costs no Claude tokens, and says so.
     expect(result.usage).toEqual({ model: '<synthetic>', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
   })
 
   test('on Windows, where the session has PowerShell, the command is a PowerShell call', async () => {
     const { result } = await step(runOf([{ t: 'cmd', id: 'exec-1', command: 'Get-Content notes.txt' }]), 'PowerShell')
-    expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'PowerShell', input: { command: 'Get-Content notes.txt', description: 'Run by Codex' } }])
+    expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'PowerShell', input: { command: 'Get-Content notes.txt', description: 'Run Get-Content notes.txt' } }])
   })
 
   test("the end of a command whose row ended while it ran is a row of its own, answered with that end", async () => {
     const end: Ev = { t: 'cmd_done', id: 'exec-1', output: 'done\n', exitCode: 0 }
-    const run = runOf([{ t: 'responding' }, end])
+    const run = runOf([end])
     run.background.set('exec-1', 'make test')
     const { chunks, result } = await step(run)
     expect(chunks.filter(chunk => chunk.kind === 'text')).toEqual([])
     expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'Bash', input: { command: 'make test', description: "How Codex's command ended" } }])
-    expect([...run.tools.values()]).toEqual(['exec-1'])
+    expect([...run.rows.values()]).toEqual([end])
     expect(run.background.size).toBe(0)
-    expect(run.buffered).toEqual([end])
   })
 
   test('a command is described as Codex read it, where it could tell', async () => {
@@ -77,10 +65,9 @@ describe('a step written from what Codex does', () => {
   test("the closing message is the one Codex marked final: not what it said along the way, or a line of the mod's", async () => {
     const { result } = await step(
       runOf([
-        { t: 'text', text: 'I will look.', id: 'm1' },
+        { t: 'text', text: 'I will look.' },
         { t: 'text', text: '[Codex looked at the image red.png]', isAside: true },
-        { t: 'text', text: 'It is ', id: 'm2', isClosing: true },
-        { t: 'text', text: 'red.', id: 'm2', isClosing: true },
+        { t: 'text', text: 'It is red.', isClosing: true },
         { t: 'done' },
       ]),
     )
@@ -89,35 +76,57 @@ describe('a step written from what Codex does', () => {
     expect('ended' in result && result.answer).toContain('[Codex looked at the image red.png]')
   })
 
-  test('a closing message a step ends in the middle of is whole in the step that ends the turn', async () => {
+  test('two closing messages with a row between them are one in the step that ends the turn', async () => {
     const run = runOf([
-      { t: 'text', text: 'It is ', id: 'm2', isClosing: true },
+      { t: 'text', text: 'It is red.', isClosing: true },
       { t: 'cmd', id: 'exec-9', command: 'wc -l notes.txt' },
-      { t: 'text', text: 'red.', id: 'm2', isClosing: true },
+      { t: 'text', text: 'And round.', isClosing: true },
       { t: 'done' },
     ])
     const first = await step(run)
     expect('ended' in first.result).toBe(false)
     const second = await step(run)
-    expect('ended' in second.result && second.result.own).toBe('It is red.')
-    expect('ended' in second.result && second.result.answer).toBe('red.')
+    expect('ended' in second.result && second.result.own).toBe('It is red.\n\nAnd round.')
+    expect('ended' in second.result && second.result.answer).toBe('And round.')
   })
 
   test('where Codex marks no final message, the last message of its own is the closing one', async () => {
-    const { result } = await step(runOf([{ t: 'text', text: 'First.', id: 'm1' }, { t: 'text', text: 'Review comment: one finding.', id: 'm2' }, { t: 'done' }]))
+    const { result } = await step(runOf([{ t: 'text', text: 'First.' }, { t: 'text', text: 'Review comment: one finding.' }, { t: 'done' }]))
     expect('ended' in result && result.own).toBe('Review comment: one finding.')
   })
 
-  test('Codex compacting its own context is a line', async () => {
-    const { result } = await step(runOf([{ t: 'compacted', tokens: 450_000 }, { t: 'compacted' }, { t: 'done' }]))
-    expect('ended' in result && result.answer).toBe('[Codex compacted its own context, at about 450k tokens]\n\n[Codex compacted its own context]')
+  test("the mod's own lines are paragraphs of their own, and no closing message", async () => {
+    const { result } = await step(runOf([{ t: 'text', text: '[Codex compacted its own context]', isAside: true }, { t: 'text', text: '[Codex waited 2 s]', isAside: true }, { t: 'done' }]))
+    expect('ended' in result && result.answer).toBe('[Codex compacted its own context]\n\n[Codex waited 2 s]')
     expect('ended' in result && result.own).toBe('')
   })
 
-  test('counts and limits leave no line', async () => {
-    const { chunks, result } = await step(runOf([{ t: 'usage', tokens: 0, used: { input: 0, cached: 0, cacheWrite: 0, output: 0 } }, { t: 'limits', limits: [] }, { t: 'done' }]))
-    expect(chunks).toEqual([])
-    expect('ended' in result && result.answer).toBe('')
+  test('a text with nothing behind it yet is shown at once, as a block before what follows', async () => {
+    const shown: string[] = []
+    const run = runOf([{ t: 'text', text: '[Codex waited 2 s]', isAside: true }, { t: 'text', text: 'First I look.' }])
+    const { chunks, result } = await step(run, 'Bash', undefined, undefined, async function* (text) {
+      shown.push(text)
+      run.events.push({ t: 'cmd', id: 'exec-1', command: 'ls' })
+      return true
+    })
+    expect(shown).toEqual(['First I look.'])
+    expect(chunks.map(chunk => ('index' in chunk ? [chunk.kind, chunk.index] : [chunk.kind]))).toEqual([['text', 0], ['tool', 2], ['input', 2], ['stop']])
+    expect('ended' in result ? '' : result.answer).toBe('[Codex waited 2 s]\n\nFirst I look.')
+  })
+
+  test('where that cannot be done, and for the closing message, the text is in the step itself', async () => {
+    const asked: string[] = []
+    const { chunks } = await step(runOf([{ t: 'text', text: 'First I look.' }]), 'Bash', undefined, undefined, async function* (text) {
+      asked.push(text)
+      return false
+    })
+    expect(chunks).toEqual([{ kind: 'text', index: 0, text: 'First I look.' }])
+    const last = await step(runOf([{ t: 'text', text: 'All done.', isClosing: true }]), 'Bash', undefined, undefined, async function* (text) {
+      asked.push(text)
+      return true
+    })
+    expect(last.chunks).toEqual([{ kind: 'text', index: 0, text: 'All done.' }])
+    expect(asked).toEqual(['First I look.'])
   })
 
   test("something Codex asks of the session is a row of the mod's own tool, remembered with the request to answer", async () => {
@@ -128,7 +137,7 @@ describe('a step written from what Codex does', () => {
     if ('ended' in result) return
     expect(result.toolUses[0]?.name).toBe('mcp__subcodex__claude_tool')
     expect(result.toolUses[0]?.input).toEqual({ name: 'message_parent', arguments: { message: 'halfway there' } })
-    expect([...run.calls.values()]).toEqual([asked])
+    expect([...run.rows.values()]).toEqual([asked])
   })
 })
 
@@ -167,7 +176,7 @@ describe("the tokens of Codex's requests", () => {
   })
 
   test("while more is due, Codex's closing message waits: the step ends before it in a checkpoint", async () => {
-    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', id: 'm1', isClosing: true }])
+    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', isClosing: true }])
     const pending = [spent(100, 1), spent(100, 1)]
     const take = () => takeSpent(pending, 100)
     const isDue = () => pending.length > 0

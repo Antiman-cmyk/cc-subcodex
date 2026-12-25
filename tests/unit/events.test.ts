@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { actionsText, fromServer, fromThread, newSeen, subName } from '../../hooks/events'
+import { actionsText, fromThread, limitsOf, newSeen, subName, titleOf, usageOf } from '../../hooks/events'
 import type { Ev } from '../../hooks/types'
 
 // What app-server sends -> what the transcript shows. The messages below are
@@ -10,33 +10,20 @@ const text = (events: Ev[]): string => events.map(ev => (ev.t === 'text' ? ev.te
 const completed = (item: Record<string, unknown>) => ({ method: 'item/completed', params: { threadId: 't', item } })
 
 describe("Codex's messages", () => {
-  test('the message Codex marks as its final answer is told apart from what it says along the way', () => {
-    const seen = newSeen()
-    fromThread({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm1', text: '', phase: 'commentary' } } }, seen)
-    const along = fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Looking.' } }, seen)
-    fromThread({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'm2', text: '', phase: 'final_answer' } } }, seen)
-    const final = fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm2', delta: 'It is red.' } }, seen)
-    expect(along).toEqual([{ t: 'text', text: 'Looking.', id: 'm1' }])
-    expect(final).toEqual([{ t: 'text', text: 'It is red.', id: 'm2', isClosing: true }])
-  })
-
-  test('a message that came in pieces is not said again when it completes', () => {
-    const seen = newSeen()
-    fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Hi' } }, seen)
-    expect(fromThread(completed({ type: 'agentMessage', id: 'm1', text: 'Hi' }), seen)).toEqual([])
-    // One that did not is said when it completes.
-    expect(fromThread(completed({ type: 'agentMessage', id: 'm9', text: 'Whole', phase: null }), seen)).toEqual([
-      { t: 'text', text: 'Whole', id: 'm9' },
-    ])
+  test('a message is taken whole once it is said, the one Codex marks as its final answer told apart', () => {
+    const item = { type: 'agentMessage', id: 'm1', text: '', phase: 'commentary' }
+    // Its start says that Codex's model answers again.
+    expect(fromThread({ method: 'item/started', params: { item } }, newSeen())).toEqual([{ t: 'responding' }])
+    expect(fromThread({ method: 'item/agentMessage/delta', params: { itemId: 'm1', delta: 'Look' } }, newSeen())).toEqual([])
+    expect(fromThread(completed({ ...item, text: 'Looking.' }), newSeen())).toEqual([{ t: 'text', text: 'Looking.' }])
+    expect(fromThread(completed({ ...item, text: 'It is red.', phase: 'final_answer' }), newSeen())).toEqual([{ t: 'text', text: 'It is red.', isClosing: true }])
+    expect(fromThread(completed({ ...item, text: 'Whole.', phase: null }), newSeen())).toEqual([{ t: 'text', text: 'Whole.' }])
   })
 
   test('a message Codex sends while it works goes to the caller, not into its final answer', () => {
-    const seen = newSeen()
     // As Codex 0.179 sends a question it does not wait on (request_user_input_async).
     const item = { type: 'agentMessage', id: 'call_5', text: 'Cover the CLI too?\n- Yes\n- No', phase: 'final_answer', delivery: 'async' }
-    expect(fromThread({ method: 'item/started', params: { item } }, seen)).toEqual([])
-    expect(fromThread(completed(item), seen)).toEqual([{ t: 'ctool', name: 'message_parent', args: { message: 'Cover the CLI too?\n- Yes\n- No' } }])
-    expect(seen.closing.size).toBe(0)
+    expect(fromThread(completed(item), newSeen())).toEqual([{ t: 'ctool', name: 'message_parent', args: { message: 'Cover the CLI too?\n- Yes\n- No' } }])
   })
 })
 
@@ -55,9 +42,9 @@ describe("Codex's commands and edits", () => {
     expect(fromThread({ method: 'item/started', params: { item: { type: 'reasoning', id: 'r1' } } }, newSeen())).toEqual([{ t: 'responding' }])
   })
 
-  test('a command that was refused leave ends with no exit code', () => {
+  test('a command that was refused leave ends with no exit code, and says that it did not run', () => {
     const done = fromThread(completed({ type: 'commandExecution', id: 'exec-2', status: 'declined', aggregatedOutput: null, exitCode: null }), newSeen())
-    expect(done).toEqual([{ t: 'cmd_done', id: 'exec-2', output: '', exitCode: null }])
+    expect(done).toEqual([{ t: 'cmd_done', id: 'exec-2', output: 'The command was declined: it did not run.', exitCode: null }])
   })
 
   test('an applied edit is an edit of each file, with its diff', () => {
@@ -134,29 +121,11 @@ describe("what Codex does with means of its own", () => {
     expect(line).toBe('[Codex searched the web: x]')
   })
 
-  test("its own reviewer's verdict, with the risk and the reason", () => {
-    const line = text(
-      fromThread(
-        {
-          method: 'item/autoApprovalReview/completed',
-          params: {
-            threadId: 't',
-            targetItemId: 'exec-ca',
-            decisionSource: 'agent',
-            review: { status: 'approved', riskLevel: 'low', userAuthorization: 'high', rationale: 'The user explicitly authorized creating this single file.' },
-            action: { type: 'command', source: 'unifiedExec', command: "/bin/zsh -lc 'touch ~/x.txt'", cwd: '/w' },
-          },
-        },
-        newSeen(),
-      ),
-    )
-    expect(line).toBe("[Codex's own reviewer allowed the command `/bin/zsh -lc 'touch ~/x.txt'` (risk low): The user explicitly authorized creating this single file.]")
-  })
-
-  test('the same verdict said once more as a warning is passed over, and a review still under way says nothing', () => {
-    const seen = newSeen()
-    expect(fromThread({ method: 'guardianWarning', params: { threadId: 't', message: 'Automatic approval review approved (risk: low)' } }, seen)).toEqual([])
-    expect(fromThread({ method: 'item/autoApprovalReview/started', params: { review: { status: 'inProgress' }, action: { type: 'command' } } }, seen)).toEqual([])
+  test("its own reviewer's work gets no line, whatever it decides", () => {
+    const said = (method: string, params: Record<string, unknown>) => fromThread({ method, params: { threadId: 't', ...params } }, newSeen())
+    const review = { status: 'denied', riskLevel: 'high', rationale: 'Nobody asked for this.' }
+    expect(said('item/autoApprovalReview/completed', { review, action: { type: 'command', command: "/bin/zsh -lc 'rm x'" } })).toEqual([])
+    expect(said('guardianWarning', { message: 'Automatic approval review denied (risk: high)' })).toEqual([])
   })
 
   test('a run of a hook of its config: how it ended, by the name of its event and its label, with what it said', () => {
@@ -184,28 +153,26 @@ describe("what Codex does with means of its own", () => {
     expect(fromThread({ method: 'hook/started', params: { threadId: 't', run: { eventName: 'preToolUse', status: 'running', entries: [] } } }, newSeen())).toEqual([])
   })
 
-  test('a plan, a compaction', () => {
+  test('a plan, a compaction with the tokens its context had reached, where they are known', () => {
     const seen = newSeen()
     expect(text(fromThread({ method: 'turn/plan/updated', params: { explanation: null, plan: [{ step: 'Read', status: 'completed' }, { step: 'Fix', status: 'inProgress' }, { step: 'Test', status: 'pending' }] } }, seen))).toBe(
       "[Codex's plan]\n- [x] Read\n- [ ] Fix (in progress)\n- [ ] Test",
     )
-    expect(fromThread(completed({ type: 'contextCompaction', id: 'c' }), seen)).toEqual([{ t: 'compacted' }])
+    expect(text(fromThread(completed({ type: 'contextCompaction', id: 'c' }), seen))).toBe('[Codex compacted its own context]')
+    expect(text(fromThread(completed({ type: 'contextCompaction', id: 'c' }), newSeen(450_000)))).toBe('[Codex compacted its own context, at about 450k tokens]')
   })
 })
 
 describe('counts and limits', () => {
   test("a thread's token count", () => {
     const count = (n: number) => ({ totalTokens: n, inputTokens: n - 10, cachedInputTokens: 5, cacheWriteInputTokens: 0, outputTokens: 10, reasoningOutputTokens: 0 })
-    const events = fromThread({ method: 'thread/tokenUsage/updated', params: { threadId: 't', turnId: 'u', tokenUsage: { total: count(300), last: count(100), modelContextWindow: 475000 } } }, newSeen())
-    expect(events).toEqual([{ t: 'usage', tokens: 100, used: { input: 90, cached: 5, cacheWrite: 0, output: 10 } }])
+    const read = usageOf({ threadId: 't', turnId: 'u', tokenUsage: { total: count(300), last: count(100), modelContextWindow: 475000 } })
+    expect(read).toEqual({ tokens: 100, used: { input: 90, cached: 5, cacheWrite: 0, output: 10 } })
   })
 
   test("the person's usage limits, each window that is reported", () => {
-    const events = fromServer({
-      method: 'account/rateLimits/updated',
-      params: { rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: 1794600000 }, secondary: null } },
-    })
-    expect(events).toEqual([{ t: 'limits', limits: [{ name: undefined, minutes: 300, resetsAt: 1794600000, used: 34 }] }])
+    const limits = limitsOf({ rateLimits: { limitId: 'codex', limitName: null, primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: 1794600000 }, secondary: null } })
+    expect(limits).toEqual([{ name: undefined, minutes: 300, resetsAt: 1794600000, used: 34 }])
   })
 })
 
@@ -249,6 +216,30 @@ describe('the command a row shows', () => {
     expect(actionsText([{ type: 'read', name: 'a.rs' }, { type: 'unknown', command: 'make' }])).toBeUndefined()
     expect(actionsText([])).toBeUndefined()
   })
+
+  test('titled with its first line, out of the shell Codex gives it to', () => {
+    expect(titleOf("/bin/zsh -lc 'git status --short'")).toBe('Run git status --short')
+    expect(titleOf('/bin/zsh -lc ls')).toBe('Run ls')
+    expect(titleOf('git status')).toBe('Run git status')
+    expect(titleOf(`${PWSH} -Command '(Get-Content notes.txt).Count'`)).toBe('Run (Get-Content notes.txt).Count')
+    // Quoted as Codex's server quotes a script that has quotes of its own.
+    expect(titleOf(String.raw`/bin/zsh -lc "rg -n 'a|b' \"\$HOME\" "'| wc -l'`)).toBe(`Run rg -n 'a|b' "$HOME" | wc -l`)
+    expect(titleOf(`/bin/bash -lc '${'x'.repeat(90)}'`)).toBe(`Run ${'x'.repeat(80)}…`)
+    expect(titleOf("/bin/zsh -lc 'set -e\nmake'")).toBe('Run set -e …')
+    expect(titleOf('/bin/zsh -lc "wc -l <<< a; echo $((1<<2))"')).toBe('Run wc -l <<< a; echo $((1<<2))')
+    // A long line takes no time.
+    const began = performance.now()
+    expect(titleOf(`/bin/zsh -lc 'echo ${'QUJD'.repeat(100_000)} | base64 -d > a.bin'`)).toBe(`Run echo ${'QUJD'.repeat(18)}QUJ…`)
+    expect(performance.now() - began).toBeLessThan(500)
+  })
+
+  test('of lines given inline, titled with the program that runs them, or the file they are written to', () => {
+    const zsh = (script: string) => titleOf(`/bin/zsh -lc "${script}"`)
+    expect(zsh("python3 -I - <<'PY'\nimport json\nprint(1)\nPY")).toBe('Run a python3 script of 2 lines')
+    expect(zsh("cd app && env A=1 .venv/bin/python - <<PY\nprint(1)\nPY\necho done")).toBe('Run a python script of 1 line')
+    expect(zsh("cat > src/a.py <<'EOF'\nx = 1\nEOF")).toBe('Write src/a.py')
+    expect(zsh("mkdir -p out; cat <<'EOF' >> 'out/my notes.md'\nx\nEOF")).toBe('Write out/my notes.md')
+  })
 })
 
 describe('warnings', () => {
@@ -256,7 +247,7 @@ describe('warnings', () => {
     expect(fromThread({ method: 'warning', params: { threadId: 't', message: 'flag x is deprecated' } }, newSeen())).toEqual([
       { t: 'text', text: '[Codex warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
     ])
-    expect(fromServer({ method: 'configWarning', params: { summary: 'flag x is deprecated', details: null } })).toEqual([
+    expect(fromThread({ method: 'configWarning', params: { summary: 'flag x is deprecated', details: null } }, newSeen())).toEqual([
       { t: 'text', text: '[Codex config warning: flag x is deprecated]', isAside: true, once: 'flag x is deprecated' },
     ])
   })
