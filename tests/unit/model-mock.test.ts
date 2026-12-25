@@ -3,6 +3,7 @@ import type { Register } from 'claude-code'
 
 import { toolsFor, RESULT } from '../../hooks/bridge'
 import { agents, newAgent } from '../../hooks/agents'
+import { CHECKPOINT, OWN_CALL } from '../../hooks/config'
 import { LOCAL_MODEL, channel, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
 
 describe('local model response mock', () => {
@@ -42,7 +43,7 @@ describe('local model response mock', () => {
     expect(response.text).toContain('no result')
   })
 
-  test('HTTP interception is per agent, preserves unrelated requests, and refuses missing protocol state', async () => {
+  test('HTTP interception is per agent, preserves unrelated requests, and answers one of an earlier copy of the mod', async () => {
     let handler: (...args: any[]) => Promise<any> = async () => undefined
     let catcher: (...args: any[]) => any = () => undefined
     registerModelMock(((_event: string, callback: typeof handler) => {
@@ -70,8 +71,12 @@ describe('local model response mock', () => {
       expect(JSON.parse(b.value.text).content[0].input.message).toBe('second')
       expect((await handler($, event('mock-test-a', false), next)).deny).toContain('unsupported')
       mockRequests.delete('mock-test-a')
-      expect((await handler($, event('mock-test-a'), next)).deny).toContain('no pending')
-      expect((await handler($, event('unknown'), next)).deny).toContain('no pending')
+      // One that this copy of the mod did not ask for: its step ends in a checkpoint row.
+      for (const id of ['mock-test-a', 'unknown']) {
+        const [row] = JSON.parse((await handler($, event(id), next)).value.text).content
+        expect([row.type, row.name, OWN_CALL.test(row.id)]).toEqual(['tool_use', CHECKPOINT, true])
+      }
+      expect((await handler($, event('mock-test-a', true, 'claude-other'), next)).deny).toContain('will not be sent')
       expect(network).toBe(0)
       await handler($, event('foreign', true, 'some-real-model'), next)
       expect(network).toBe(1)

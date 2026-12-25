@@ -41,7 +41,7 @@ The main agent dispatches the agent with the Agent tool, `subagent_type: "subcod
 - **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The agent's row among the background tasks shows the model and effort in use; its description, which the main agent reads, is as Claude wrote it.
 - **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the agent's row then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
 - **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces: the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
-- **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
+- **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread. Codex gets each message in the words Claude Code gives any agent, which say who sent it.
 - **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes. A message to one of Codex's own sub-agents goes to Codex, which alone can pass it on.
 - **Stopping**: stopping the agent interrupts Codex's current turn; stopping one of Codex's own sub-agents, that sub-agent alone. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
 - **Questions**: when Codex needs a decision from its caller, it asks in a message while it works, or ends its turn with the question; answer with a message to the agent.
@@ -131,7 +131,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 
 ## Known limitations
 
-- If the mod is reloaded during a turn, the turn starts over in the same thread.
+- If the mod is reloaded during a turn, Codex goes on in another turn of the same thread, told that it was cut off. The response it was writing is lost, and its commands and sub-agents then running are stopped.
 - A tool connected to the session after an agent's thread started is not offered to that agent.
 - The tasks Codex passes to its own sub-agents are encrypted: a sub-agent's transcript shows its work, not its task.
 - More work that Codex gives an earlier sub-agent once the session has been restarted is shown as a new agent.
@@ -208,8 +208,8 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, a turn without a closing message, local hand-backs, follow-ups, a `SubagentStop` hook that keeps the agent from ending, a `PreToolUse` hook that refuses a workflow result, a workflow result Codex is asked for again, Codex's own sub-agents (side by side, beside Codex, outlived, given more to do, too deep, in a workflow, with a `SubagentStop` hook), long runs, workflows, background agents |
 | `cases/codex.py` | A fix and the tokens it reports, what Codex says shown at once, action lines, context given to Codex (the session's, also to an agent working in a worktree or the `@codex` line's `cwd`), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check, Fast mode from the `@codex` line (a sub-agent's requests too), persistent effort, the tools Codex offers each model of its catalog against those the mod was checked with |
 | `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the `@codex` line's `cwd` |
-| `cases/messages.py` | Messages between Codex and its caller, each way, and to a sub-agent of Codex's own |
-| `cases/lifecycle.py` | Resume, stop (sub-agents of Codex's own too), kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
+| `cases/messages.py` | Messages between Codex and its caller, each way, one that comes as Codex ends, and to a sub-agent of Codex's own |
+| `cases/lifecycle.py` | Resume, stop (sub-agents of Codex's own too), kill, continue after either, the mod reloaded while Codex's model thinks, while Codex waits and as the agent starts (in a workflow too), worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
 | `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, one a sub-agent asked for, one while a command runs, a picture, large pictures, a deny rule, one on an argument |
 | `cases/upkeep.py` | `/subcodex` and its cleaning, pid files of servers no longer running, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, what Codex says along the way, Codex's reviewer |

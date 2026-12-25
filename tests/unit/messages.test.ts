@@ -24,7 +24,7 @@ describe('what the agent has been told', () => {
     expect(rowText([{ type: 'text', text: said }, { type: 'image' }])).toBe(said)
   })
 
-  test('its task and each later message; those since its last reply are fresh', async () => {
+  test('its task and each later message, without what the host adds', async () => {
     const rows = [
       { role: 'user', text: 'Fix the bug.', toolUses: [] },
       { role: 'assistant', text: '', toolUses: [{ name: 'Bash' }] },
@@ -34,21 +34,11 @@ describe('what the agent has been told', () => {
       { role: 'user', text: 'Now add a test.', toolUses: [] },
       { role: 'user', text: 'And run it.', toolUses: [] },
     ]
-    expect(await saidTo(sessionOf(rows), 'a', agentWith(1))).toEqual({
-      all: ['Fix the bug.', 'Now add a test.', 'And run it.'],
-      fresh: ['Now add a test.', 'And run it.'],
-    })
+    expect(await saidTo(sessionOf(rows), 'a', agentWith(1))).toEqual(['Fix the bug.', 'Now add a test.', 'And run it.'])
   })
 
-  test('before any reply, everything said is fresh', async () => {
-    const rows = [{ role: 'user', text: 'Fix the bug.', toolUses: [] }]
-    expect(await saidTo(sessionOf(rows), 'a', agentWith(0))).toEqual({ all: ['Fix the bug.'], fresh: ['Fix the bug.'] })
-  })
-
-  test('a conversation that cannot be read is the task, fresh only before the first Codex turn', async () => {
-    const denied = sessionOf({ deny: 'not readable' })
-    expect(await saidTo(denied, 'a', agentWith(0))).toEqual({ all: ['Fix the bug.'], fresh: ['Fix the bug.'] })
-    expect(await saidTo(denied, 'a', agentWith(1))).toEqual({ all: ['Fix the bug.'], fresh: [] })
+  test('a conversation that cannot be read is the task', async () => {
+    expect(await saidTo(sessionOf({ deny: 'not readable' }), 'a', agentWith(1))).toEqual(['Fix the bug.'])
   })
 })
 

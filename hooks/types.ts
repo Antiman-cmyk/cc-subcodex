@@ -65,6 +65,8 @@ export type Run = {
   stop: () => void
   /** True once the turn's end has come, or the server's. */
   isOver: boolean
+  /** True where the server ended because the agent was stopped, or the mod reloaded. */
+  isCut: boolean
   /** tool_use_id of a row not answered yet -> what it shows. */
   rows: Map<string, Ev>
   /** How many times Codex's model was heard in a response: once more, and Codex waits on no earlier command. */
@@ -151,7 +153,7 @@ export type Conn = {
   isLoggedIn: boolean
   /** What Codex said when it refused the login. */
   loginError: string | undefined
-  /** True when the agent was stopped while the server was starting. */
+  /** True when the agent was stopped, or the mod reloaded, while the server was starting. */
   isStopped: boolean
   hasEnded: boolean
   /** The last message written to the server, or being written. */
@@ -220,8 +222,6 @@ export type Agent = {
   unsent: string[]
   /** The messages the latest Codex turn was given. */
   given: string[]
-  /** Messages `session.receive` brought in the agent's turn, until their row in its transcript comes. */
-  received: string[]
   /** True for an agent started by a workflow's script. */
   isWorkflow: boolean
   /** Whether this workflow's native tool schema has been read. */

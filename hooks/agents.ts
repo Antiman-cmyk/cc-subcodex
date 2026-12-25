@@ -66,7 +66,6 @@ export const newAgent = (
   turnReport: '',
   unsent: [],
   given: [],
-  received: [],
   isWorkflow: false,
   isPrepared: false,
   outputSchema: undefined,
@@ -169,6 +168,9 @@ export async function agentOf(
   if (known !== undefined) return known
   if (!(await isCodexAgent($, agentId))) return undefined
   const kept = await recordOf($, agentId)
+  // Its spawn may have ended meanwhile.
+  const since = agents.get(agentId)
+  if (since !== undefined) return since
   const agent: Agent = { ...newAgent(kept?.settings ?? (await settingsFor($, '')), undefined, undefined), ...kept }
   agents.set(agentId, agent)
   return agent
@@ -184,11 +186,11 @@ export function rowText(content: readonly { type: string; text?: string }[]): st
 }
 
 /** Whether a user row is something said to the agent, not text the host adds. */
-const isSaid = (text: string): boolean => {
+export const isSaid = (text: string): boolean => {
   const said = text.trim()
   return (
     said !== '' &&
-    !said.startsWith('<system-reminder>') &&
+    !said.startsWith('<system-reminder') &&
     !said.startsWith('<task-notification') &&
     !said.startsWith(COMPACT_MARK) &&
     !said.startsWith('[handback-send-enforce]') &&
@@ -198,26 +200,13 @@ const isSaid = (text: string): boolean => {
 
 /**
  * What the agent has been told, oldest first, without `@codex` lines: its task
- * and each later message (`all`), and those since its last reply (`fresh`).
- * For an agent whose conversation cannot be read (a workflow's), its task.
+ * and each later message. For an agent whose conversation cannot be read (a
+ * workflow's), its task.
  */
-export async function saidTo(
-  $: EngineInterface,
-  agentId: string,
-  agent: Agent,
-): Promise<{ all: string[]; fresh: string[] }> {
-  const unread = { all: [agent.task], fresh: agent.turns === 0 ? [agent.task] : [] }
-  try {
-    const rows = await $.session.messages({ agentId })
-    if (!Array.isArray(rows)) return unread
-    const replied = rows.map(row => row.role).lastIndexOf('assistant')
-    const said = (from: number): string[] =>
-      rows.slice(from).filter(row => row.role === 'user' && isSaid(row.text)).map(row => readDirective(row.text).rest)
-    const all = said(0)
-    return all.length > 0 ? { all, fresh: said(replied + 1) } : unread
-  } catch {
-    return unread
-  }
+export async function saidTo($: EngineInterface, agentId: string, agent: Agent): Promise<string[]> {
+  const rows = await $.session.messages({ agentId }).catch(() => undefined)
+  const said = Array.isArray(rows) ? rows.filter(row => row.role === 'user' && isSaid(row.text)).map(row => readDirective(row.text).rest) : []
+  return said.length > 0 ? said : [agent.task]
 }
 
 /** Messages Codex has not taken in, other than those its latest turn was given. */

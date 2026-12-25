@@ -71,7 +71,7 @@ export const unfinished = (name: string) => aside(`Sub-agent ${name} had not fin
 
 /** Has an agent show the turn a sub-agent begins: the one that showed its last, woken, or a new one. */
 async function show($: EngineInterface, conn: Conn, sub: Sub): Promise<void> {
-  const [agentId, agent] = [...agents].find(([, one]) => one.subName !== undefined && one.threadId === sub.id) ?? []
+  const [agentId, agent] = [...agents].find(([, one]) => one.threadId === sub.id) ?? []
   if (agentId !== undefined && agent !== undefined) {
     showSub(agent, conn, sub)
     const sent = await $.session.send({ to: { agentId }, text: MORE_WORK })
@@ -80,9 +80,7 @@ async function show($: EngineInterface, conn: Conn, sub: Sub): Promise<void> {
   }
   const under = [...agents].find(([, one]) => one.threadId === sub.from)?.[0]
   if (under === undefined) throw new Error('nor is the one that started it')
-  const { model, effort, serviceTier } = sub.settings
-  const line = ['@codex', model && `model=${model}`, effort && `effort=${effort}`, serviceTier && 'fast', `thread=${sub.id}`].filter(Boolean).join(' ')
-  const begun = await $.agent.spawn({ prompt: `${line}\n${SUB_TASK}`, description: sub.name, subagentType: TYPE, parentAgentId: under })
+  const begun = await $.agent.spawn({ prompt: `@codex thread=${sub.id}\n${SUB_TASK}`, description: sub.name, subagentType: TYPE, parentAgentId: under })
   if (begun.deny !== undefined) throw new Error(begun.deny)
 }
 

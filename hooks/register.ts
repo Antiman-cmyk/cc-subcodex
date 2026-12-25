@@ -4,6 +4,7 @@ import {
   agentOf,
   agents,
   isCodexAgent,
+  isSaid,
   merged,
   newAgent,
   noteType,
@@ -25,10 +26,10 @@ import {
   MORE_WORK,
   NAME,
   OWN_CALL,
-  PLUGIN,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   STILL_RUNNING_MS,
+  SUB_TASK,
   SYNTHETIC,
   TYPE,
   codexModel,
@@ -50,15 +51,16 @@ import { commandTool, isAbsolute, learnSystem } from './host'
 // auto mode (model-mock.ts), by a step the mod writes in the others.
 
 /**
- * A message for an agent in its turn: kept in its record until Codex takes
- * it, and passed into Codex's turn if one is in flight. `isFramed`: the text
- * says who sent it. One for a sub-agent of Codex's own is sent on (`forCodex`).
+ * Something said to an agent, as the engine words it for any agent: kept in its
+ * record until Codex takes it, and passed into Codex's turn if one is in flight.
+ * A message for a sub-agent of Codex's own is sent on (`forCodex`).
  */
-async function hear($: EngineInterface, agentId: string, agent: Agent, text: string, isFramed: boolean): Promise<void> {
+async function hear($: EngineInterface, agentId: string, agent: Agent, text: string): Promise<void> {
+  if (text.includes(SUB_TASK) || text.includes(MORE_WORK)) return
   if (agent.subName !== undefined) return void (await $.session.send(await forCodex($, agent, text)))
   agent.unsent = merged(agent.unsent, [text])
   await remember($, agentId, agent)
-  const isPassed = agent.run !== undefined && (await steer($, agentId, agent, text, isFramed).catch(() => false))
+  const isPassed = agent.run !== undefined && (await steer($, agentId, agent, text).catch(() => false))
   trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
 }
 
@@ -157,7 +159,10 @@ export const register: Register = on => {
     if (cwd !== undefined && !(isAbsolute(cwd) && (await $.fs.stat(cwd).then(found => found.kind === 'dir', () => false)))) {
       return { deny: `The @codex line's cwd is not the absolute path of a directory: ${cwd}` }
     }
-    const settings = await settingsFor($, e.prompt)
+    // One the mod starts for a sub-agent of Codex's own (threads.ts).
+    const conn = agents.get(String(e.parentAgentId))?.conn
+    const sub = conn?.subs.get(String(thread))
+    const settings = sub?.settings ?? (await settingsFor($, e.prompt))
     const mode = e.permissionMode
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
     const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
@@ -167,9 +172,8 @@ export const register: Register = on => {
       agent.caller = e.parentAgentId
       agent.task = task
       agent.isWorkflow = e.workflow !== undefined
-      // One the mod started for a sub-agent of Codex's own (threads.ts).
-      const conn = agents.get(String(e.parentAgentId))?.conn
-      const sub = conn?.subs.get(String(thread))
+      // Its conversation cannot be read: its record has the task, should another copy of the mod take over.
+      if (agent.isWorkflow) agent.unsent = [task]
       if (conn !== undefined && sub !== undefined) showSub(agent, conn, sub)
       agents.set(begun.agentId, agent)
       await remember($, begun.agentId, agent)
@@ -185,6 +189,17 @@ export const register: Register = on => {
     const agent = agents.get(e.props.id) ?? (await recordOf($, e.props.id))
     const tag = agent?.settings === undefined || agent.isWorkflow === true ? '' : tagOf(agent.settings)
     return next(tag === '' ? e : { ...e, props: { ...e.props, label: `${e.props.label} · ${tag}` } })
+  })
+
+  // What begins a turn of an agent: its task, or the message that woke it.
+  on('turn.start', async ($, e, next) => {
+    const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
+    if (e.agentId !== undefined && agent !== undefined && e.text.trim() !== '') {
+      agent.turnId = e.turnId
+      // A workflow's agent has its task from its spawn.
+      if (!agent.isWorkflow) await hear($, e.agentId, agent, e.text)
+    }
+    return next(e)
   })
 
   // The mod writes every step of a Codex agent. Heard for agents alone: the
@@ -206,8 +221,8 @@ export const register: Register = on => {
   on('tool.offer', { tool: [CHECKPOINT, CLAUDE_TOOL] }, (_$, e) => ({ isOffered: e.subagentType === TYPE }))
 
   // A local boundary between mirrored work and native protocol steps.
-  on('tool.call', { tool: CHECKPOINT }, async (_$, e) => {
-    if (e.agentId === undefined || !agents.has(e.agentId)) {
+  on('tool.call', { tool: CHECKPOINT }, async ($, e) => {
+    if (e.agentId === undefined || (await agentOf($, e.agentId)) === undefined) {
       return { deny: 'subcodex: only the mod raises a checkpoint, inside a Codex agent.' }
     }
     return { result: 'Codex protocol checkpoint.' }
@@ -251,33 +266,15 @@ export const register: Register = on => {
 
   // A message to the agent that shows a sub-agent of Codex's own: only Codex can pass it on.
   on('session.send', async ($, e, next) => {
-    const agent = agents.get(e.to)
+    const agent = await agentOf($, e.to)
     return agent?.subName === undefined || e.text === MORE_WORK ? next(e) : $.session.send(await forCodex($, agent, e.text))
   })
 
-  // A message to an agent during its turn, from its caller or another agent.
-  on('session.receive', async ($, e, next) => {
-    const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
-    if (e.agentId !== undefined && agent?.turnId !== undefined && e.text.trim() !== '') {
-      agent.received.push(e.text)
-      // The mod's own says who it is from (`hear`), or only wakes the agent.
-      const isOwn = 'plugin' in e.origin && e.origin.plugin === PLUGIN
-      if (e.origin.kind !== 'task-notification' && e.text !== MORE_WORK) await hear($, e.agentId, agent, e.text, isOwn)
-    }
-    return next(e)
-  })
-
-  // Every message to an agent during its turn also comes as a row of its
-  // transcript; one `session.receive` did not bring (the person's own) is
-  // passed on as the row frames it, naming who sent it.
+  // A message to an agent during its turn, from its caller, another agent or the person, comes as a row of its transcript.
   on('session.append', { message: { name: 'queued_command' } }, async ($, e, next) => {
-    const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
-    if (e.agentId !== undefined && agent?.turnId !== undefined) {
-      const text = rowText(e.message.content)
-      const at = agent.received.findIndex(one => text.includes(one))
-      if (at >= 0) agent.received.splice(at, 1)
-      else if (text !== '') await hear($, e.agentId, agent, text, true)
-    }
+    const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
+    const text = rowText(e.message.content)
+    if (e.agentId !== undefined && agent !== undefined && isSaid(text)) await hear($, e.agentId, agent, text)
     return next(e)
   })
 
@@ -343,7 +340,9 @@ export const register: Register = on => {
       agent.after = undefined
       agent.hookOutput = ''
       agent.turnId = undefined
-      agent.received = []
+      agent.isReminded = false
+      agent.hasResult = false
+      agent.given = []
       trace(
         $,
         `agent ${String(e.agentId).slice(-6)}: turn over (${e.reason})${isMidTurn ? ', Codex interrupted' : ''}`,

@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { merged, remember, untaken } from './agents'
+import { merged, remember, saidTo, untaken } from './agents'
 import { closeConn, newConn, openConn, request, send } from './app-server'
 import { CODEX_BRIEF, RESULT, toolsFor } from './bridge'
 import { claudeInstructions, findCodex, newUnmadeNote } from './codex-home'
@@ -70,9 +70,18 @@ export function afresh(said: string[], isLost: boolean): string {
   return [`(${why})`, ...said].join('\n\n---\n\n')
 }
 
-/** What a Codex turn is given: the messages it has not taken in, oldest first. */
-export const promptFor = (pending: string[]): string =>
-  pending.length > 1 ? afresh(pending, false) : (pending[0] ?? '')
+/**
+ * What a Codex turn is given: the messages it has not taken in, oldest first.
+ * `isCutOff`: the mod was reloaded in the middle of its last turn, of which
+ * Codex itself says that it was interrupted on purpose, and that its commands
+ * may still run.
+ */
+export function promptFor(pending: string[], isCutOff = false): string {
+  const asked = pending.length > (isCutOff ? 0 : 1) ? afresh(pending, false) : (pending[0] ?? 'Nothing new has been asked of you: go on with the task.')
+  return isCutOff
+    ? `The program you run in was restarted, which cut your last turn off: nobody interrupted you on purpose. The commands and sub-agents running then were stopped.\n\n${asked}`
+    : asked
+}
 
 /**
  * What Codex is told when a SubagentStop hook of the session kept the agent
@@ -85,8 +94,7 @@ export const hookSaid = (output: string): string =>
 const inputOf = (text: string): Record<string, unknown>[] => [{ type: 'text', text, text_elements: [] }]
 
 /**
- * A Codex turn on the agent's thread, started on its first pull, on
- * `prompt`. `said` is all the agent was told, oldest first.
+ * A Codex turn on the agent's thread, started on its first pull, on `prompt`.
  * The server's messages come to its route, those of Codex's sub-agents'
  * threads too (threads.ts).
  */
@@ -96,7 +104,6 @@ function codexRun(
   agentId: string,
   conn: Conn,
   cwd: string,
-  said: string[],
   prompt: string,
 ): Run {
   if (conn.thread !== undefined) conn.thread.asked = conn.thread.contextTokens
@@ -163,7 +170,8 @@ function codexRun(
   const begin = async (): Promise<void> => {
     const { bin, home, hasApprovalPolicy, isHostMissing } = await findCodex($)
     const { model, effort, serviceTier } = agent.settings
-    if (conn.isStopped) return run.push({ t: 'done' })
+    run.isCut = conn.isStopped
+    if (run.isCut) return run.push({ t: 'done' })
     if (!conn.isUp) {
       return run.fail(
         `Codex did not start. ${isHostMissing ? HOST_MISSING : `The subcodex mod runs \`${bin} app-server\`, and that server gave no answer: check that the Codex CLI is installed, on ${codexSearch($).where}, and recent enough to have \`app-server\`.`}`,
@@ -205,7 +213,8 @@ function codexRun(
         // The earlier thread is gone: the new one gets every message.
         if (agent.threadId !== undefined) {
           await run.push(aside("Codex could not reopen this agent's earlier thread: it goes on in a new one, with what it was asked but without what it did"))
-          asked = afresh(said, true)
+          const said = await saidTo($, agentId, agent)
+          asked = afresh([...said, ...agent.given.filter(text => !said.some(one => text.includes(one)))], true)
         }
       }
       conn.thread = { id, turnId: undefined, contextTokens: undefined, asked: undefined }
@@ -247,17 +256,10 @@ function codexRun(
 
 /**
  * Passes a message for the agent into Codex's turn in flight; once Codex
- * answers that it took it, it is no longer pending. `isFramed`: the text says
- * who sent it; otherwise it is said to be from the agent's caller. Returns
- * whether there was a turn to pass it to.
+ * answers that it took it, it is no longer pending. Returns whether there was
+ * a turn to pass it to.
  */
-export async function steer(
-  $: EngineInterface,
-  agentId: string,
-  agent: Agent,
-  text: string,
-  isFramed: boolean,
-): Promise<boolean> {
+export async function steer($: EngineInterface, agentId: string, agent: Agent, text: string): Promise<boolean> {
   const { conn } = agent
   const thread = conn?.thread
   if (conn === undefined || thread?.turnId === undefined || conn.hasEnded) return false
@@ -268,21 +270,18 @@ export async function steer(
     agent.unsent = agent.unsent.filter(one => one !== text)
     await remember($, agentId, agent)
   })
-  const input = inputOf(isFramed ? text : `A message from the agent that delegated this task, sent while you were working:\n${text}`)
-  await send($, conn, { id, method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: thread.turnId, input } })
+  await send($, conn, { id, method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: thread.turnId, input: inputOf(text) } })
   return true
 }
 
 /**
  * Starts the agent's next Codex turn on its server, opening one if none is up.
- * `said` is all the agent was told, oldest first; `pending` the messages the
- * turn gives Codex, as `prompt`.
+ * `pending`: the messages the turn gives Codex, as `prompt`.
  */
 export async function startTurn(
   $: EngineInterface,
   agent: Agent,
   agentId: string,
-  said: string[],
   pending: string[],
   prompt: string,
 ): Promise<Run> {
@@ -302,5 +301,5 @@ export async function startTurn(
   } catch (error) {
     return failedRun($, `Codex could not be started: ${error instanceof Error ? error.message : String(error)}`)
   }
-  return codexRun($, agent, agentId, agent.conn, cwd, said, prompt)
+  return codexRun($, agent, agentId, agent.conn, cwd, prompt)
 }

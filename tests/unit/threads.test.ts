@@ -87,7 +87,7 @@ describe('the agent that shows a sub-agent', () => {
     await begin()
     expect(spawned).toHaveLength(1)
     expect(spawned[0]).toMatchObject({ description: 'counter', subagentType: 'subcodex:codex', parentAgentId: 'root' })
-    expect(spawned[0]?.prompt.split('\n')[0]).toBe('@codex model=gpt-6.1-terra effort=low fast thread=t-sub')
+    expect(spawned[0]?.prompt.split('\n')[0]).toBe('@codex thread=t-sub')
     const sub = conn.subs.get('t-sub') as Sub
     await onSubThread($, conn, sub, at('item/completed', { item: { type: 'agentMessage', text: 'Counting.' } }), agent)
     await onSubThread($, conn, sub, at('turn/completed', { turn: { status: 'completed' } }), agent)

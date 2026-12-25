@@ -38,7 +38,8 @@ export function outputSchema(body: Record<string, unknown>): Record<string, unkn
   return object(tool) && object(tool.input_schema) ? tool.input_schema : undefined
 }
 
-let sequence = 0
+/** Numbers the local answers, each copy of the mod above the one it replaced. */
+let sequence = Date.now()
 
 /** A local Messages API response, with zero usage and explicitly synthetic authorship. */
 export function mockResponse(request: MockRequest, stream: boolean, id: string): HttpResponse {
@@ -92,16 +93,14 @@ export function registerModelMock(on: Parameters<Register>[0]): void {
     let body: unknown
     try { body = typeof e.init?.body === 'string' ? JSON.parse(e.init.body) : undefined } catch { /* Checked below. */ }
     const local = object(body) && body.model === LOCAL_MODEL ? body : undefined
-    if (agent === undefined && local === undefined) return next(e)
-    const request = id === undefined ? undefined : mockRequests.get(id)
-    if (agent === undefined || request === undefined || local === undefined) {
-      return { deny: 'subcodex: no pending local protocol request; a Claude request will not be sent.' }
-    }
-    if (agent.mode === 'auto' && request.kind === 'call' &&
+    if (local === undefined) return agent === undefined ? next(e) : { deny: 'subcodex: a Claude request of a Codex agent will not be sent.' }
+    // One not pending was made by the copy of the mod that this one replaced: its step ends in a checkpoint row, and this copy writes the next.
+    const request: MockRequest = mockRequests.get(String(id)) ?? { kind: 'prepare' }
+    if (agent?.mode === 'auto' && request.kind === 'call' &&
         (!Array.isArray(local.safeguards) || !local.safeguards.some(one => object(one) && one.type === 'dangerous_tool_use'))) {
       return { deny: 'subcodex: this engine did not request the auto-mode protocol; local delivery is unsupported.' }
     }
-    if (request.kind === 'prepare') {
+    if (request.kind === 'prepare' && agent !== undefined) {
       agent.outputSchema = outputSchema(local)
       agent.isPrepared = true
     }

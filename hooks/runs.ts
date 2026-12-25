@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { isAbort, pump, send } from './app-server'
+import { isAbort, isReloaded, pump, send } from './app-server'
 import { LIVE_CHARS } from './config'
 import { addOutput } from './live'
 import type { Conn, Ev, Run } from './types'
@@ -28,12 +28,13 @@ export function newRun(
     if (!(await pump(conn)) && !run.isOver) await run.fail(ended)
     for (const errand of run.errands.splice(0)) void errand()
   }
-  /** Ends the run after a read that failed: the server was closed, the agent was stopped, or the connection is gone. */
+  /** Ends the run after a read that failed: the agent was stopped, the mod was reloaded, or the connection is gone. */
   const cut = async (error: unknown): Promise<void> => {
-    if (conn.hasEnded) return run.fail(ended)
-    // Without `begin` the server is another agent's, which goes on where this one was stopped.
-    if (begin !== undefined || !isAbort(error)) conn.hasEnded = true
-    if (isAbort(error)) await run.push({ t: 'done' })
+    // The server is another agent's, and ended with it; one that was stopped alone waits no more (`stop`).
+    if (begin === undefined) return run.isOver ? undefined : run.fail(ended)
+    conn.hasEnded = true
+    run.isCut = isReloaded(error) || isAbort(error)
+    if (run.isCut) await run.push({ t: 'done' })
     else await run.fail(`The connection to Codex failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
@@ -42,6 +43,7 @@ export function newRun(
     hasBegun: false,
     errands: [],
     isOver: false,
+    isCut: false,
     rows: new Map(),
     responses: 0,
     ends: new Map(),

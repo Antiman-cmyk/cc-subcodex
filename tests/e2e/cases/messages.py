@@ -2,11 +2,18 @@
 import json
 import random
 import re
+import time
 
-from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, is_codex_model, no_claude_spend, sub_id, until_running
-from ..mocks import LINES, agent_id, answer, call, latest, outputs, run, run_for, say, sh, use, wait_on
+from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, is_codex_model, no_claude_spend, sub_id, told, until_running
+from ..mocks import LINES, agent_id, answer, call, latest, outputs, pause, run, run_for, say, sh, use, wait_on
 
 SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
+
+
+def _until(seen: list) -> None:
+    """Waits, in the stand-in for the main session's model, until `seen` holds something."""
+    while not seen:
+        time.sleep(0.05)
 
 
 def _heard(body: dict) -> dict:
@@ -68,7 +75,7 @@ def steer_auto(c: Case):
             lambda body: say(f'Its report: {latest(body)}')]
     s = claude(c, main, codex, mode='auto')
     c.check(s.traced('passed on to Codex'), 'the message reached Codex while it was at work, in the turn it was in')
-    c.check(s.log.count('subcodex: a message for agent') == 1, "it was passed on once: its row in the agent's transcript was not passed on again")
+    c.check(s.log.count('passed on to Codex') == 1, "it was passed on once: its row in the agent's transcript was not passed on again")
     echoes = [str(call['input'].get('command')) for call in s.calls(COMMAND_ROW) if 'echo' in str(call['input'].get('command'))]
     c.check(any('BANANA' in e for e in echoes) and not any('APPLE' in e for e in echoes), f'Codex acted on it: it echoed BANANA, not APPLE ({echoes})')
     c.check(not s.traced('Codex turn 2'), 'the message did not also start a second Codex turn that does the task again')
@@ -137,6 +144,19 @@ def message_question(c: Case):
     sends = [str(call['input'].get('message')) for call in s.calls('SendMessage') if not call['error']]
     c.check(sends == ['Which database?\n- Postgres\n- SQLite'], f'the question went to the caller, with its options, as a message ({sends})')
     c.check('Passed on to the agent' in s.report(), f'Codex was told so at once, and went on ({s.report()!r})')
+
+
+@case
+def steer_ending_default(c: Case):
+    c.plain()
+    asked = []
+    # The message comes while Codex's model writes its closing words: the engine wakes the agent with it once it has ended.
+    ending = lambda body: asked.append(1) or [pause(4), answer('APPLE')]
+    main = [codex_task('Name a fruit.'), lambda body: _until(asked) or call('SendMessage', to=agent_id(body), message='Another one, please.', summary='More'), say('Waiting.')]
+    s = claude(c, main, [[run('echo first')], ending, *[answer('BANANA')] * 2])
+    given = told(s)
+    c.check(len(given) == 2 and given[0] == 'Name a fruit.' and 'Another one, please.' in given[1], f'Codex is given the message, not its task again ({given})')
+    c.check(s.notified() == ['APPLE', 'BANANA'], f'the agent ends twice, each time with what Codex said to it ({s.notified()})')
 
 
 @case

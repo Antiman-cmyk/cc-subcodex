@@ -1,13 +1,13 @@
 import type { EngineInterface, StreamNext, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 
-import { merged, saidTo, untaken } from './agents'
+import { untaken } from './agents'
 import { REMIND, toolAnswer } from './bridge'
-import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, MORE_WORK, ROW_TOKENS, SUB_TASK } from './config'
+import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, ROW_TOKENS } from './config'
 import { editCall } from './edits'
 import { titleOf } from './events'
 import { trace } from './log'
 import { LOCAL_MODEL, NO_REPORT, NO_RESULT, channel, mockRequests, type MockRequest } from './model-mock'
-import { forCodex, unfinished } from './threads'
+import { unfinished } from './threads'
 import { failedRun, hookSaid, promptFor, startTurn } from './turn'
 import type { Agent, Ev, Relay, Run, Tokens } from './types'
 
@@ -273,18 +273,29 @@ export async function* agentStep(
         message: `subcodex: Codex's result could not be handed back${why === undefined ? '.' : `: ${why}`}`,
       })
     }
-    const isSameTurn = agent.turnId === e.turnId
-    if (!isSameTurn) {
-      agent.turnId = e.turnId
-      agent.hasResult = false
-      agent.isReminded = false
-      agent.after = undefined
-    }
+    // This copy of the mod did not hear the turn begin: it was loaded in the middle of it.
+    const isCutOff = agent.turnId !== e.turnId && agent.threadId !== undefined
+    agent.turnId = e.turnId
     const why = agent.after
     agent.after = undefined
-    agent.run = await nextRun($, agentId, agent, isSameTurn, why)
-    if (agent.run === undefined) {
-      return yield* mockStep({ kind: 'error', message: 'subcodex: this turn of the Codex agent is over, and it has nothing more to say.' })
+    if (agent.subName !== undefined) {
+      // Where no turn of the sub-agent's has begun, the mod was reloaded, and the server it ran on is gone, or a message woke the agent (`hear`).
+      const text = agent.sub === undefined ? unfinished(agent.subName).text : 'Passed on to Codex, which alone gives its sub-agents work.'
+      agent.run = agent.sub?.run?.hasBegun === false ? agent.sub.run : failedRun($, text)
+    } else {
+      // Codex is given the reminder, or the hook's output; else the messages it has not taken in.
+      const instead = why === 'remind' ? REMIND : why === 'hook' ? hookSaid(agent.hookOutput) : undefined
+      const pending = instead !== undefined ? [] : why === 'late' ? agent.unsent : untaken(agent)
+      if (why === undefined && !isCutOff && pending.length === 0) {
+        // The engine asks for more in a turn whose result has been given.
+        return yield* mockStep({ kind: 'error', message: 'subcodex: this turn of the Codex agent is over, and it has nothing more to say.' })
+      }
+      agent.turns++
+      trace(
+        $,
+        `agent ${short}: Codex turn ${agent.turns}${why === undefined ? '' : ` (${why})`}, settings ${JSON.stringify(agent.settings)}, thread ${agent.threadId}`,
+      )
+      agent.run = await startTurn($, agent, agentId, pending, instead ?? promptFor(pending, isCutOff))
     }
   }
   const run = agent.run
@@ -307,14 +318,17 @@ export async function* agentStep(
   // is read to its end: of one cut short the engine would guess the tokens, and count them as Claude's.
   const say = async function* (text: string): AsyncGenerator<TurnStepChunk, boolean> {
     if (channel.isOpen !== true || text.trim() === '') return false
-    let state: 'before' | 'said' | 'over' = 'before'
+    let isSaid = false
+    let isOver = false
     for await (const chunk of mockStep({ kind: 'say', text, model: e.model })) {
-      if (state !== 'over') yield chunk
-      if (chunk.kind === 'text') state = 'said'
-      else if (state === 'said') state = 'over'
+      // A call is the answer of a copy of the mod that has replaced this one.
+      isOver ||= chunk.kind === 'tool'
+      if (!isOver) yield chunk
+      if (chunk.kind === 'text') isSaid = true
+      else if (isSaid) isOver = true
     }
-    if (state === 'before' && !next.signal.aborted) channel.isOpen = false
-    return state !== 'before'
+    if (!isSaid && !next.signal.aborted) channel.isOpen = false
+    return isSaid
   }
   const shown = yield* mirror(e, run, commandTool, take, isDue, say)
   if (!('ended' in shown)) return shown
@@ -324,6 +338,8 @@ export async function* agentStep(
   agent.turnReport = shown.own.trim()
   trace($, `agent ${short}: Codex turn ${agent.turns} done`)
   if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
+  // The mod was reloaded: the step ends in a row, and the new copy, asked for the next step, has Codex go on.
+  if (run.isCut) return yield* toolStep(e, shown.block, callId(e, 'checkpoint'), CHECKPOINT, {}, shown.answer, take())
   agent.after = followUp(agent, shown.last, agent.spent.length > 1 && unreported() > ROW_TOKENS)
   if (agent.after === 'remind') agent.isReminded = true
   // The streamed work stays in this step; what follows takes the next.
@@ -333,48 +349,6 @@ export async function* agentStep(
   if (agent.turnReport !== '' || agent.hasResult) return yield* lastStep(e, shown.answer, takeAll())
   yield { kind: 'text', index: shown.block, text: NO_REPORT }
   return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
-}
-
-/**
- * The Codex turn the agent's next steps show: a new one, on what Codex has to
- * be told (`why`: what the last left to do). For an agent that shows a
- * sub-agent of Codex's own, the one that has begun on the server of the agent
- * that started it, else what becomes of a message to it. Undefined where the
- * engine asks for more than there is.
- */
-async function nextRun(
-  $: EngineInterface,
-  agentId: string,
-  agent: Agent,
-  isSameTurn: boolean,
-  why: Agent['after'],
-): Promise<Run | undefined> {
-  const begun = agent.sub?.run
-  if (begun?.hasBegun === false) {
-    agent.turns++
-    return begun
-  }
-  const { all, fresh } = await saidTo($, agentId, agent)
-  if (agent.subName !== undefined) {
-    const said = fresh.filter(text => !text.includes(MORE_WORK) && !text.includes(SUB_TASK))
-    // Without `sub`, the mod was reloaded, and the server the sub-agent ran on is gone.
-    if (said.length === 0) return agent.sub === undefined ? failedRun($, unfinished(agent.subName).text) : undefined
-    const sent = await $.session.send(await forCodex($, agent, said.join('\n\n')))
-    return failedRun($, sent.isDelivered ? 'Passed on to Codex, which alone gives its sub-agents work.' : `Codex was not told: ${sent.reason}`)
-  }
-  // Codex is given the reminder, or the hook's output; else messages: those it
-  // has not taken in, and those said since the agent's last reply.
-  const instead = why === 'remind' ? REMIND : why === 'hook' ? hookSaid(agent.hookOutput) : undefined
-  const told = !isSameTurn && fresh.length === 0 ? all.slice(-1) : fresh
-  const pending =
-    instead !== undefined ? [] : why === 'late' ? agent.unsent : merged(isSameTurn ? untaken(agent) : agent.unsent, told)
-  if (why === undefined && isSameTurn && pending.length === 0) return undefined
-  agent.turns++
-  trace(
-    $,
-    `agent ${agentId.slice(-6)}: Codex turn ${agent.turns}${why === undefined ? '' : ` (${why})`}, settings ${JSON.stringify(agent.settings)}, thread ${agent.threadId}`,
-  )
-  return startTurn($, agent, agentId, all, pending, instead ?? promptFor(pending))
 }
 
 /**

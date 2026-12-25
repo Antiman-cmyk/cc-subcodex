@@ -177,13 +177,14 @@ def _text(content) -> str:
 
 def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tuple = (), resume: str | None = None,
            timeout: int = 300, kill_after: float | None = None, kill_when=None, config: str = '', reviewer: str = 'allow',
-           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100) -> Session:
+           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100, reload_when=None) -> Session:
     """One headless session in the case's folder and home, its model requests answered by `main`, Codex's by
     `codex` (mocks.py), and Codex's reviewer's with `reviewer`; each of Codex's responses reports `codex_input` tokens in.
     `config` is more of the home's Codex config.
     `live`: Codex's requests go to OpenAI instead, on the person's own Codex login (live cases only).
     `prompt` is what the session is given, such as a slash command. The session's process is killed alone
-    `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment."""
+    `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment.
+    Once `reload_when()` is true the session loads the mod again, changed: a copy of it in the case's home."""
     os.makedirs(c.folder, exist_ok=True)
     os.makedirs(f'{c.home}/.codex', exist_ok=True)
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
@@ -217,12 +218,17 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
         else:
             env.update({'SHELL': os.environ.get('SHELL', '/bin/zsh'), 'TMPDIR': os.environ.get('TMPDIR', '/tmp')})
         env.update(more_env)
-        cmd = [CLAUDE, '-p', prompt, '--plugin-dir', MOD, '--plugin-dir', FIXTURE, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
+        mod = c.home_file('mod') if reload_when else MOD
+        if reload_when:
+            shutil.copytree(MOD, mod, ignore=shutil.ignore_patterns('.git', 'tests'))
+        cmd = [CLAUDE, '-p', *(['--input-format', 'stream-json'] if reload_when else [prompt]), '--plugin-dir', mod, '--plugin-dir', FIXTURE, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
                '--output-format', 'stream-json', '--verbose', '--debug-file', os.path.join(c.folder, 'debug.log'),
                *(['--resume', resume] if resume else []), *extra]
         with open(os.path.join(c.folder, 'out.jsonl'), 'w') as out, open(os.path.join(c.folder, 'err.txt'), 'w') as err:
-            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
+            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.PIPE if reload_when else subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
             SESSIONS.add(proc.pid)
+            if reload_when:
+                _reload(proc, prompt, mod, reload_when, time.time() + timeout)
             if kill_when:
                 deadline = time.time() + timeout
                 while proc.poll() is None and time.time() < deadline and not kill_when():
@@ -243,7 +249,28 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
     hosts = sorted({name for name in re.findall(r'https?://([A-Za-z0-9.-]+)', s.log) if name not in ('127.0.0.1', 'localhost')
                     and not (live and any(name == one or name.endswith(f'.{one}') for one in LIVE_HOSTS))})
     c.check(not hosts, f'no request left the machine{", but to OpenAI" if live else ""} ({hosts[:3]})')
+    notes = [text[:200] for at in range(len([r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')])) for text in told(s, at) if '<system-reminder' in text or '[Workflow harness' in text]
+    c.check(not notes, f'nothing the engine tells its own agents is told to Codex ({notes[:1]})')
     return s
+
+
+def _reload(proc, prompt: str, mod: str, when, deadline: float) -> None:
+    """Gives the session its prompt and, once `when()` is true, has it load the mod again, a file of it changed."""
+    write = lambda message: proc.stdin.write(f'{json.dumps(message)}\n'.encode()) and proc.stdin.flush()
+    write({'type': 'user', 'message': {'role': 'user', 'content': prompt}, 'parent_tool_use_id': None, 'session_id': ''})
+    while proc.poll() is None and time.time() < deadline and not when():
+        time.sleep(0.02)
+    with open(os.path.join(mod, 'hooks', 'log.ts'), 'a', encoding='utf-8') as file:
+        file.write('// Changed.\n')
+    write({'type': 'control_request', 'request_id': 'reload', 'request': {'subtype': 'reload_plugins'}})
+    proc.stdin.close()
+
+
+def told(s: Session, at: int = -1) -> list[str]:
+    """What Codex had been told by its last request (or that at `at`), oldest first: the messages given to it, without the context it adds."""
+    bodies = [r['body'] for r in s.mocks.asked('openai') if r['path'].endswith('/responses')] or [{'input': []}]
+    texts = [_text(item.get('content')) for item in bodies[at]['input'] if item.get('type') == 'message' and item.get('role') == 'user']
+    return [text for text in texts if '<environment_context>' not in text]
 
 
 def live_unavailable() -> str | None:

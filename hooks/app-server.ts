@@ -88,6 +88,9 @@ async function readMessage(conn: Conn): Promise<Rpc | undefined> {
 export const isAbort = (error: unknown): boolean =>
   /\baborted\b/.test(error instanceof Error ? error.message : String(error))
 
+/** Whether an error comes from the mod being reloaded: the engine ends the processes its old copy (hooks module) held, and opens it none. */
+export const isReloaded = (error: unknown): boolean => /\bhooks module\b/.test(String(error))
+
 /**
  * Takes the server's next message to where it goes: a response to the request
  * that waits for it, anything else to the route; while there is no route yet,
@@ -233,7 +236,8 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
     conn.hasEnded = true
     conn.isUp = false
     // A stopped agent's waits are refused; a server that ended by itself leaves them working, and is retried.
-    conn.isStopped = isAbort(error) && !(await $.clock.sleep(0).then(() => true, () => false))
+    conn.isStopped = isReloaded(error) || (isAbort(error) && !(await $.clock.sleep(0).then(() => true, () => false)))
+    await $.fs.remove(written).catch(() => undefined)
   }
   return conn
 }

@@ -11,7 +11,7 @@ import time
 
 from .. import host
 from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, no_claude_spend, running,
-                       sub_id, until_running)
+                       sub_id, told, until_running)
 from ..mocks import agent_id, answer, call, latest, note, outputs, pause, results, run, say, sh, use
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
@@ -107,6 +107,88 @@ def stop_sub(c: Case):
     c.check(s.report() == '2 were interrupted.', f'Codex sees both, and goes on to its closing message (got {s.report()!r})')
     c.check('counted' in s.calls(COMMAND_ROW, s.page('counter'))[0]['text'] and s.said(s.page('counter')) == 'Counted.', 'the third went on to its end')
     c.check(s.said(s.page('thinker')) == 'I think.', f"the second one's page ends where it was stopped ({s.said(s.page('thinker'))!r})")
+
+
+def _loads(s) -> int:
+    """How many times the session loaded the mod."""
+    return len(re.findall(r'hooks module subcodex@inline loaded', s.log))
+
+
+# What Codex is told in the turn that follows one that a reload of the mod cut off.
+CUT_OFF = 'The program you run in was restarted, which cut your last turn off'
+GO_ON = 'Nothing new has been asked of you: go on with the task.'
+
+
+def _reload_thinking(c: Case, main: list, extra: tuple = ()):
+    """The mod is loaded again while Codex's model is in the middle of a response, and the server ends with the mod's old copy."""
+    c.plain()
+    asked = []
+    codex = [lambda body: asked.append(1) or [note('I start.'), pause(6), run('echo late')], *[answer('The whole result.')] * 3]
+    s = claude(c, main, codex, reload_when=lambda: asked, extra=extra)
+    c.check(_loads(s) == 2, f'the mod was loaded again as Codex worked ({_loads(s)} loads)')
+    given = told(s)
+    c.check(len(given) == 2 and given[0] == 'Report.' and CUT_OFF in given[1] and GO_ON in given[1], f'Codex goes on in its own thread, told that it was cut off, not given its task again ({given})')
+    return s
+
+
+@case
+def reload_thinking(c: Case):
+    s = _reload_thinking(c, [codex_task('Report.')])
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message, not what it had said by then (got {s.report()!r})")
+
+
+# The main session runs a workflow of one Codex agent, and reports what it returned.
+FLOW = [call('Workflow', script='export const meta = {name:"plain",description:"Plain Codex result"}; return await agent("Report.",{agentType:"subcodex:codex"});'),
+        say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
+
+
+@case
+def reload_workflow(c: Case):
+    s = _reload_thinking(c, FLOW, ('--allowedTools', 'Workflow'))
+    c.check('The whole result.' in s.result, f'the workflow returned what Codex said in the end ({s.result[-200:]!r})')
+
+
+@case
+def reload_waiting(c: Case):
+    c.plain()
+    seconds = random.randrange(4000, 9000)
+    sent = []
+    # The same while Codex waits on a sub-agent of its own, with a message on its way to the agent.
+    parent = [[note('I start.'), use('spawn_agent', namespace='collaboration', message='Sleep.', task_name='sleeper', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], *[answer('The whole result.')] * 3]
+    write = lambda body: sent.append(time.time()) or call('SendMessage', to=agent_id(body), message='And name a fruit.', summary='More')
+    s = claude(c, [codex_task('Have a sub-agent sleep, then report.'), Watch(f'sleep {seconds}').then(write), say('Waiting.')],
+               {'Have a sub-agent': parent, 'Sleep.': [[run(f'sleep {seconds}')], answer('Slept.')]}, reload_when=lambda: sent and time.time() - sent[0] > 0.7)
+    c.check(_loads(s) == 2, f'the mod was loaded again as Codex worked ({_loads(s)} loads)')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
+    given = told(s)
+    c.check(len(given) == 2 and CUT_OFF in given[1] and 'And name a fruit.' in given[1] and GO_ON not in given[1], f'Codex goes on in its own thread, with the message that was on its way ({given})')
+    _one_thread(c)
+    c.check(not any(call['error'] for call in s.calls('checkpoint')), 'the row between the two copies of the mod is no error')
+    c.check(s.said(s.page('sleeper')) == "[Sub-agent sleeper had not finished when Codex's turn ended]", f"the sub-agent's page says that it had not finished ({s.said(s.page('sleeper'))!r})")
+    c.check(gone(f'sleep {seconds}', 10), "nothing of the old server's is left running")
+
+
+def _reload_starting(c: Case, main: list, extra: tuple = ()):
+    """The mod is loaded again as the agent, or its workflow, starts."""
+    c.plain()
+    s = claude(c, main, [answer('The whole result.')], reload_when=lambda: '"task_started"' in open(f'{c.folder}/out.jsonl', encoding='utf-8').read(), extra=extra)
+    c.check(_loads(s) == 2, f'the mod was loaded again as the agent started ({_loads(s)} loads)')
+    given = told(s)
+    c.check(len([one for one in given if 'Report.' in one]) == 1 and given[-1].endswith('Report.'), f'Codex is given its task, once ({given})')
+    return s
+
+
+@case
+def reload_starting(c: Case):
+    s = _reload_starting(c, [codex_task('Report.')])
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
+
+
+@case
+def reload_starting_workflow(c: Case):
+    s = _reload_starting(c, FLOW, ('--allowedTools', 'Workflow'))
+    c.check('The whole result.' in s.result, f'the workflow returned what Codex said in the end ({s.result[-200:]!r})')
 
 
 @case
