@@ -153,7 +153,7 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def handle_error(self, request, client_address) -> None:
-        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
             super().handle_error(request, client_address)
 
 
@@ -207,6 +207,8 @@ class Mocks:
         script = self.codex
         key = ''
         if isinstance(script, dict):
+            # Threads at work side by side: each answers at the pace of a model, not at once.
+            time.sleep(0.3)
             text = json.dumps(body.get('input', []))
             key = next((one for one in script if one in text), '')
             script = script.get(key, [])

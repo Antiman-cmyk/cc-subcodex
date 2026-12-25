@@ -77,10 +77,11 @@ class Session:
                 elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                     calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
         self.log = open(os.path.join(folder, 'debug.log'), errors='ignore').read() if os.path.exists(os.path.join(folder, 'debug.log')) else ''
-        self.agents = self._agents()
+        self.pages = self._pages()
+        self.agents = [rows for _, rows in self.pages]
 
-    def _agents(self) -> list[list[dict]]:
-        """Each Codex agent's saved transcript, as rows in order."""
+    def _pages(self) -> list[tuple[str, list[dict]]]:
+        """Each Codex agent's description and saved transcript, as rows in order, the agent started first being first."""
         found = []
         for path in sorted(glob.glob(f'{self.home}/.claude/projects/*/{self.id}/subagents/**/*.jsonl', recursive=True)):
             rows, calls = [], {}
@@ -107,13 +108,18 @@ class Session:
                     elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                         calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
             if any(row.get('by') == '<synthetic>' or is_codex_model(row.get('by')) for row in rows):
-                found.append(rows)
-        return found
+                began = min(row['at'] for row in rows if 'at' in row)
+                found.append((began, described(path.replace('.jsonl', '.meta.json')), rows))
+        return [(name, rows) for _, name, rows in sorted(found, key=lambda one: one[0])]
 
     # what the cases ask of a session
     @property
     def rows(self) -> list[dict]:
         return self.agents[0] if self.agents else []
+
+    def page(self, name: str) -> list[dict]:
+        """The rows of the agent described as `name`: for a sub-agent of Codex's own, its name."""
+        return next((rows for described, rows in self.pages if described == name), [])
 
     def calls(self, name: str, rows=None) -> list[dict]:
         return [r for r in (self.rows if rows is None else rows) if r['kind'] == 'call' and r['name'].endswith(name)]
@@ -137,6 +143,25 @@ class Session:
 
     def traced(self, text: str) -> bool:
         return f'subcodex: {text}' in self.log or text in self.log
+
+
+def described(meta: str) -> str:
+    """An agent's description, from the file beside its transcript."""
+    try:
+        return str(json.load(open(meta, encoding='utf-8')).get('description'))
+    except (OSError, ValueError):
+        return ''
+
+
+def sub_id(c: 'Case', name: str) -> str:
+    """The id of the agent that shows Codex's sub-agent `name`, while the session runs; waits until there is one."""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        for path in glob.glob(f'{c.home}/.claude/projects/*/*/subagents/**/agent-*.meta.json', recursive=True):
+            if described(path) == name:
+                return re.search(r'agent-(.+)\.meta\.json$', path).group(1)
+        time.sleep(0.1)
+    return ''
 
 
 def _seconds(row: dict) -> float:
@@ -387,11 +412,13 @@ def codex_threads(c: 'Case') -> list[dict]:
     return found
 
 
-def reported(s: Session) -> dict[str, list[int]]:
+def reported(s: Session, name: str | None = None) -> dict[str, list[int]]:
     """What the rows of the mod's report of Codex's tokens, by model: [input, cached parts included; output], each
     response once (its blocks are rows of their own)."""
     found: dict[str, list[int]] = {}
     for path in glob.glob(f'{s.home}/.claude/projects/*/{s.id}/subagents/**/*.jsonl', recursive=True):
+        if name is not None and described(path.replace('.jsonl', '.meta.json')) != name:
+            continue
         seen = set()
         for line in open(path, errors='ignore'):
             try:
@@ -431,6 +458,16 @@ class Watch:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def then(self, step):
+        """A step of the main session's script, taken once one was seen, or after a minute. Unlike a command of the
+        session's own (`until_running`), it needs no leave."""
+        def wait(_body: dict):
+            deadline = time.time() + 60
+            while self.at is None and time.time() < deadline:
+                time.sleep(0.1)
+            return step
+        return wait
 
 
 def gone(command: str, within: float) -> bool:

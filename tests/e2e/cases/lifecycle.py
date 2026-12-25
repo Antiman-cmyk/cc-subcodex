@@ -11,8 +11,8 @@ import time
 
 from .. import host
 from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, no_claude_spend, running,
-                       until_running)
-from ..mocks import agent_id, answer, call, latest, results, run, say, sh, use
+                       sub_id, until_running)
+from ..mocks import agent_id, answer, call, latest, note, outputs, pause, results, run, say, sh, use
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
 
@@ -85,6 +85,28 @@ def stop_auto(c: Case):
     c.check(gone(f'sleep {seconds}', 3), "after the stop, Codex's command is gone")
     # Either the mod's interrupt or the engine's stop ends the server.
     c.check(re.search(r'Codex interrupted|(/bin/sh|pwsh\.exe) stopped: the op was aborted', s.log), "Codex's server was stopped with the agent")
+
+
+@case
+def stop_sub(c: Case):
+    c.plain()
+    seconds = random.randrange(4000, 9000)
+    # Two of Codex's three sub-agents are stopped as any agent is, one at a command, one while its model thinks:
+    # Codex, whose list says so, goes on with the third.
+    spawn = lambda name: use('spawn_agent', namespace='collaboration', message=f'Work as {name}.', task_name=name, fork_turns='none')
+    parent = [[spawn('sleeper'), spawn('thinker'), spawn('counter')], [use('wait_agent', namespace='collaboration', timeout_ms=20000)],
+              [use('list_agents', namespace='collaboration')], lambda body: answer(f"{outputs(body)[-1].count('interrupted')} were interrupted.")]
+    stop = lambda name: lambda body: call('TaskStop', task_id=sub_id(c, name))
+    asleep = Watch(f'sleep {seconds}')
+    s = claude(c, [codex_task('Have three sub-agents work.'), asleep.then(_stop()[0]), stop('sleeper'), stop('thinker'), say('Waiting.')],
+               {'Have three sub-agents work.': parent, 'Work as sleeper.': [[run(f'sleep {seconds}')], answer('Slept.')],
+                'Work as thinker.': [[note('I think.'), pause(15), run('echo thought')], answer('Thought.')],
+                'Work as counter.': [[run('sleep 8; echo counted')], answer('Counted.')]})
+    c.check(asleep.at is not None, 'the first was at its command when it was stopped')
+    c.check(gone(f'sleep {seconds}', 10), 'its command was stopped with it')
+    c.check(s.report() == '2 were interrupted.', f'Codex sees both, and goes on to its closing message (got {s.report()!r})')
+    c.check('counted' in s.calls(COMMAND_ROW, s.page('counter'))[0]['text'] and s.said(s.page('counter')) == 'Counted.', 'the third went on to its end')
+    c.check(s.said(s.page('thinker')) == 'I think.', f"the second one's page ends where it was stopped ({s.said(s.page('thinker'))!r})")
 
 
 @case

@@ -11,7 +11,7 @@ import {
 import { checkShared, jsonOf, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, isWindows } from './host'
 import { trace } from './log'
-import type { Conn, Rpc } from './types'
+import type { Conn, Rpc, Thread } from './types'
 
 // Runs `codex app-server` and speaks its newline-delimited JSON-RPC: the
 // engine holds the server open (`$.process.open`), and the mod writes each
@@ -178,10 +178,8 @@ export function newConn($: EngineInterface, pidFile: string): Conn {
     route: undefined,
     shownOnce: new Set(),
     nextId: 1,
-    threadId: undefined,
-    turnId: undefined,
+    thread: undefined,
     roots: undefined,
-    contextTokens: undefined,
     isUp: false,
     isLoggedIn: false,
     loginError: undefined,
@@ -240,19 +238,19 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
   return conn
 }
 
+/** Interrupts a thread's turn in flight, if there is one. */
+export async function interrupt($: EngineInterface, conn: Conn, thread: Thread | undefined): Promise<void> {
+  if (thread?.turnId === undefined || conn.hasEnded) return
+  await send($, conn, { id: conn.nextId++, method: 'turn/interrupt', params: { threadId: thread.id, turnId: thread.turnId } }).catch(() => undefined)
+}
+
 /** Removes the server's pid file, then stops the server (interrupting a turn in flight). */
 export async function closeConn(
   $: EngineInterface,
   conn: Conn,
   isMidTurn: boolean,
 ): Promise<void> {
-  if (isMidTurn && conn.threadId !== undefined && conn.turnId !== undefined && !conn.hasEnded) {
-    await send($, conn, {
-      id: conn.nextId++,
-      method: 'turn/interrupt',
-      params: { threadId: conn.threadId, turnId: conn.turnId },
-    }).catch(() => undefined)
-  }
+  if (isMidTurn) await interrupt($, conn, conn.thread)
   conn.hasEnded = true
   // Before the server: ending its tree can last until the session's exit. On Windows the file goes with the server's helper.
   if (!isWindows($)) await $.fs.remove(conn.pidFile).catch(() => undefined)

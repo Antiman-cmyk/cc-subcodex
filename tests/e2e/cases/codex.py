@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, metadata, note, patch, pause, run, run_for, search, sh, touch, use, wait_on
+from ..mocks import LINES, agent_id, answer, call, metadata, note, patch, pause, run, run_for, say, search, sh, touch, use, wait_on
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -226,8 +226,8 @@ def outputs_default(c: Case):
     said = s.said()
     c.check('[Codex looked at the image' in said and 'red.png' in said, 'looking at an image is a line')
     c.check('[Codex waited' in said, 'waiting is a line')
-    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, "a sub-agent's start and end are lines")
-    c.check(not any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), "the sub-agent's own command is not shown")
+    c.check('[Codex started sub-agent counter (' in said, "a sub-agent's start is a line")
+    c.check(not any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), "the sub-agent's own command is not among Codex's rows")
     c.check(s.report() == 'red, 3', f"the result is the final answer alone, not what Codex said along the way, nor the mod's lines ({s.report()!r})")
 
 
@@ -337,6 +337,16 @@ def said_at_once(c: Case):
     c.check(reported(s) == {f'{CODEX}-subcodex': [200, 20]}, f"Codex's tokens are reported once ({reported(s)})")
     c.check(s.report() == 'All done.', f"the result is Codex's closing message ({s.report()!r})")
     no_claude_spend(c, s)
+
+
+@case
+def said_last(c: Case):
+    c.plain()
+    # The agent's last message is its result: Codex's closing message, though it says something after it; what it said last where it gives none.
+    s = claude(c, [codex_task('Go.'), say('Waiting.'), lambda body: call('SendMessage', to=agent_id(body), message='Once more.', summary='More'), say('Waiting.')],
+               [[answer('All done.'), note('One more thing.')], note('Only this.')])
+    c.check(s.notified() == ['All done.', 'Only this.'], f'each result is the message that counts ({s.notified()})')
+    c.check(s.said() == 'All done.\nOne more thing.\nAll done.\nOnly this.', f'the first is said once more, the second is not ({s.said()!r})')
 
 
 @case

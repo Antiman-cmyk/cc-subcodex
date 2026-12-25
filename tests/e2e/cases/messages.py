@@ -1,8 +1,9 @@
 """Messages between Codex and the agent that delegated the task, while Codex works: each way, and each way the call can be made."""
 import json
 import random
+import re
 
-from ..harness import COMMAND_ROW, Case, case, claude, codex_task, is_codex_model, no_claude_spend, until_running
+from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, is_codex_model, no_claude_spend, sub_id, until_running
 from ..mocks import LINES, agent_id, answer, call, latest, outputs, run, run_for, say, sh, use, wait_on
 
 SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
@@ -136,3 +137,27 @@ def message_question(c: Case):
     sends = [str(call['input'].get('message')) for call in s.calls('SendMessage') if not call['error']]
     c.check(sends == ['Which database?\n- Postgres\n- SQLite'], f'the question went to the caller, with its options, as a message ({sends})')
     c.check('Passed on to the agent' in s.report(), f'Codex was told so at once, and went on ({s.report()!r})')
+
+
+@case
+def steer_sub(c: Case):
+    c.plain()
+    seconds, later = f'{random.randrange(6, 9)}.{random.randrange(10, 99)}', f'5.{random.randrange(10, 99)}'
+    # Codex alone may give its sub-agents input: a message to one goes to Codex, at work or over. One that comes
+    # while its model answers has Codex ask again.
+    heard = lambda body: answer(' and '.join(word for word in ('BANANA', 'CHERRY', 'PLUM') if word in json.dumps(body.get('input', []))) or 'Nothing')
+    parent = [[use('spawn_agent', namespace='collaboration', message='Wait, then name a fruit.', task_name='picker', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], [run(f'sleep {later}')], [run('echo over')], *[heard] * 5]
+    sub = [[run(f'sleep {seconds}')], answer('APPLE')]
+    write = lambda text: lambda body: call('SendMessage', to=sub_id(c, 'picker'), message=text, summary='A word')
+    s = claude(c, [codex_task('Have a sub-agent pick.'), Watch(f'sleep {seconds}').then(write('Say BANANA.')), Watch(f'sleep {later}').then(write('Or CHERRY.')),
+                   call('Bash', command='sleep 8', timeout=60000), write('Or PLUM.'), say('Waiting.')],
+               {'Have a sub-agent pick.': parent, 'Wait, then name a fruit.': sub})
+    c.check(s.notified() == ['BANANA and CHERRY', 'BANANA and CHERRY and PLUM'],
+            f'Codex had the message to its sub-agent at work, the one to it once it was done, and, in a turn of its own, the one that came once Codex was over ({s.notified()})')
+    asked = [text for r in s.mocks.asked('openai') for text in re.findall(r'A message for your sub-agent (\w+), which only you can pass on to it', json.dumps(r['body'].get('input', [])))]
+    c.check(asked and set(asked) == {'picker'}, f'each names the sub-agent it is for ({asked[:2]})')
+    sent = [one for one in s.main if one['name'] == 'SendMessage']
+    c.check(len(sent) == 3 and all('"success":true' in one['text'] for one in sent), 'the sender is told that each went')
+    c.check(s.said(s.page('picker')) == 'APPLE', f"the sub-agent's page holds its own work alone ({s.said(s.page('picker'))!r})")
+    c.check(len(codex_threads(c)) == 2, f'and nothing else is started ({len(codex_threads(c))} threads)')

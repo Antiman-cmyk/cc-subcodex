@@ -12,17 +12,20 @@ import {
   remember,
   rowText,
   settingsFor,
+  showSub,
   tagOf,
 } from './agents'
-import { closeConn } from './app-server'
+import { closeConn, interrupt } from './app-server'
 import { MESSAGE, RESULT, runForCodex, toolAnswer } from './bridge'
 import { findCodex, keepInstructions } from './codex-home'
 import {
   CHECKPOINT,
   CLAUDE_TOOL,
   COMPACT_MARK,
+  MORE_WORK,
   NAME,
   OWN_CALL,
+  PLUGIN,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   STILL_RUNNING_MS,
@@ -35,6 +38,7 @@ import { dropOutput, liveOutput, registerLive } from './live'
 import { trace } from './log'
 import { mockRequests, registerModelMock } from './model-mock'
 import { agentStep, lastStep, rowPrefix, settle } from './steps'
+import { forCodex } from './threads'
 import { steer } from './turn'
 import type { Agent, Ev } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
@@ -48,13 +52,13 @@ import { commandTool, isAbsolute, learnSystem } from './host'
 /**
  * A message for an agent in its turn: kept in its record until Codex takes
  * it, and passed into Codex's turn if one is in flight. `isFramed`: the text
- * says who sent it.
+ * says who sent it. One for a sub-agent of Codex's own is sent on (`forCodex`).
  */
 async function hear($: EngineInterface, agentId: string, agent: Agent, text: string, isFramed: boolean): Promise<void> {
-  const conn = agent.conn
+  if (agent.subName !== undefined) return void (await $.session.send(await forCodex($, agent, text)))
   agent.unsent = merged(agent.unsent, [text])
   await remember($, agentId, agent)
-  const isPassed = agent.run !== undefined && conn !== undefined && (await steer($, agentId, agent, conn, text, isFramed).catch(() => false))
+  const isPassed = agent.run !== undefined && (await steer($, agentId, agent, text, isFramed).catch(() => false))
   trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
 }
 
@@ -149,7 +153,7 @@ export const register: Register = on => {
       if (resumed !== undefined) resumed.mode = e.permissionMode ?? resumed.mode
       return next(e)
     }
-    const { rest: task, cwd } = readDirective(e.prompt)
+    const { rest: task, cwd, thread } = readDirective(e.prompt)
     if (cwd !== undefined && !(isAbsolute(cwd) && (await $.fs.stat(cwd).then(found => found.kind === 'dir', () => false)))) {
       return { deny: `The @codex line's cwd is not the absolute path of a directory: ${cwd}` }
     }
@@ -163,6 +167,10 @@ export const register: Register = on => {
       agent.caller = e.parentAgentId
       agent.task = task
       agent.isWorkflow = e.workflow !== undefined
+      // One the mod started for a sub-agent of Codex's own (threads.ts).
+      const conn = agents.get(String(e.parentAgentId))?.conn
+      const sub = conn?.subs.get(String(thread))
+      if (conn !== undefined && sub !== undefined) showSub(agent, conn, sub)
       agents.set(begun.agentId, agent)
       await remember($, begun.agentId, agent)
     }
@@ -241,12 +249,20 @@ export const register: Register = on => {
     return { result: images.length === 0 ? text : `${text}\n[${images.length === 1 ? 'An image' : `${images.length} images`} went to Codex with this result]` }
   })
 
+  // A message to the agent that shows a sub-agent of Codex's own: only Codex can pass it on.
+  on('session.send', async ($, e, next) => {
+    const agent = agents.get(e.to)
+    return agent?.subName === undefined || e.text === MORE_WORK ? next(e) : $.session.send(await forCodex($, agent, e.text))
+  })
+
   // A message to an agent during its turn, from its caller or another agent.
   on('session.receive', async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     if (e.agentId !== undefined && agent?.turnId !== undefined && e.text.trim() !== '') {
       agent.received.push(e.text)
-      if (e.origin.kind !== 'task-notification') await hear($, e.agentId, agent, e.text, false)
+      // The mod's own says who it is from (`hear`), or only wakes the agent.
+      const isOwn = 'plugin' in e.origin && e.origin.plugin === PLUGIN
+      if (e.origin.kind !== 'task-notification' && e.text !== MORE_WORK) await hear($, e.agentId, agent, e.text, isOwn)
     }
     return next(e)
   })
@@ -286,12 +302,17 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Codex has its sub-agents' results itself.
+  on('agent.report', (_$, e, next) => (agents.get(e.agentId)?.subName !== undefined ? { consumed: 'Codex has the result of its own sub-agent' } : next(e)))
+
   // A SubagentStop hook that keeps a Codex agent from ending: Codex is given
   // the hook's output in another turn of its thread, and then ends again.
-  // The engine ends an agent with a workflow result whatever the hook says.
+  // The engine ends an agent with a workflow result whatever the hook says, and
+  // Codex alone says when its own sub-agents end.
   on('classic.SubagentStop', async ($, e, next) => {
     const decided = await next(e)
     const agent = agents.get(e.agent_id)
+    if (agent?.subName !== undefined) return { ...decided, block: undefined }
     if (agent?.turnId === undefined || agent.outputSchema !== undefined || decided.block === undefined) return decided
     trace($, `agent ${e.agent_id.slice(-6)}: a SubagentStop hook kept it from ending`)
     agent.after = 'hook'
@@ -314,8 +335,8 @@ export const register: Register = on => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     if (agent !== undefined) {
       const isMidTurn = agent.run !== undefined
-      const conn = agent.conn
-      agent.conn = undefined
+      const { conn, sub } = agent
+      if (sub === undefined) agent.conn = undefined
       agent.run = undefined
       agent.relay = undefined
       mockRequests.delete(String(e.agentId))
@@ -329,7 +350,12 @@ export const register: Register = on => {
       )
       await keepLimits($, agent.limits).catch(() => undefined)
       await dropOutput($, rowPrefix(e.agentId)).catch(() => undefined)
-      if (conn !== undefined) await closeConn($, conn, isMidTurn)
+      if (conn !== undefined && sub === undefined) await closeConn($, conn, isMidTurn)
+      // A sub-agent's server is that of another agent, which goes on. What the sub-agent still does in the turn shown is not shown.
+      if (conn !== undefined && sub?.turnId !== undefined && sub.run?.hasBegun === true) {
+        if (e.reason === 'aborted') await interrupt($, conn, sub)
+        sub.run = undefined
+      }
     }
     return next(e)
   })

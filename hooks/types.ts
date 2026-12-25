@@ -42,6 +42,8 @@ export type Limit = {
 export type Run = {
   /** The events no step has shown yet, in order; steps alone take them (`pull`). */
   events: Ev[]
+  /** True once a step has asked for its first event. */
+  hasBegun: boolean
   /** Takes the next event, reading the server on until there is one. */
   pull: () => Promise<Ev>
   /**
@@ -51,8 +53,16 @@ export type Run = {
   readOn: () => Promise<boolean>
   /** Adds an event of the turn's. */
   push: (ev: Ev) => Promise<void>
+  /**
+   * What the agent's own hooks are to do as they next read the server. The
+   * message that calls for it may be read by another agent's, and the engine
+   * takes a call to be of the agent whose hook makes it.
+   */
+  errands: (() => Promise<void>)[]
   /** Says why the turn goes no further, and ends it. */
   fail: (text: string) => Promise<void>
+  /** Ends the turn for its agent, which was stopped: it waits no longer, though the read in flight may be another agent's. */
+  stop: () => void
   /** True once the turn's end has come, or the server's. */
   isOver: boolean
   /** tool_use_id of a row not answered yet -> what it shows. */
@@ -69,8 +79,29 @@ export type Run = {
   said: { closing: string; last: string }
 }
 
-/** One of Codex's own sub-agents, by the thread it runs in: the name shown (its path below Codex's own) and whether it runs. */
-export type Sub = { name: string; isRunning: boolean }
+/** A thread of the server's. */
+export type Thread = {
+  id: string
+  /** Its turn in flight. */
+  turnId: string | undefined
+  /** How many tokens its context held at its last request, as Codex reports. */
+  contextTokens: number | undefined
+  /** The same, before the context was compacted: the size a compaction starts from. */
+  asked: number | undefined
+}
+
+/** One of Codex's own sub-agents: its thread, and what the agent that shows it (a child of the one that started it) shows. */
+export type Sub = Thread & {
+  /** Its path below Codex's own. */
+  name: string
+  /** The thread that started it: the agent of that thread is the one under which it is shown. */
+  from: string
+  settings: Settings
+  /** Its turn in flight or last; undefined where no agent shows it. */
+  run: Run | undefined
+  /** Tokens of its requests that no row has reported yet. */
+  spent: Tokens[]
+}
 
 /** The tokens a request of Codex's used: its input, with the parts read from and written to the cache, and its output. */
 export type Tokens = { input: number; cached: number; cacheWrite: number; output: number }
@@ -110,13 +141,10 @@ export type Conn = {
   /** The keys of the lines already shown once (`Ev` `once`). */
   shownOnce: Set<string>
   nextId: number
-  /** The thread this server has loaded, and its turn in flight. */
-  threadId: string | undefined
-  turnId: string | undefined
+  /** The agent's own thread, once it is open. */
+  thread: Thread | undefined
   /** The thread's workspace roots: Codex's own as it opened the thread (`base`), and those it has now (`now`). */
   roots: { base: string[]; now: string[] } | undefined
-  /** How many tokens Codex's own context held at its last request, as it reports. */
-  contextTokens: number | undefined
   /** False when the server never answered its greeting. */
   isUp: boolean
   /** False when the server could not be logged in. */
@@ -172,11 +200,15 @@ export type Agent = {
   threadId: string | undefined
   /** The directories the mod added to the workspace roots of Codex's thread, beyond Codex's own. */
   roots: string[]
-  /** The app-server this agent's Codex turns run under, while one is up. */
+  /** The app-server this agent's Codex turns run under, while one is up; a sub-agent's is that of the agent that started it. */
   conn: Conn | undefined
+  /** The name of the sub-agent of Codex's own that the agent shows, for one that does: Codex alone gives it work. */
+  subName: string | undefined
+  /** That sub-agent, as the server it last ran on has it. */
+  sub: Sub | undefined
   /** Usage limits reported during this turn, for /subcodex. */
   limits: Map<string, Limit>
-  /** Tokens of Codex's requests, its sub-agents' too, that no row has reported yet. */
+  /** Tokens of Codex's requests that no row has reported yet. */
   spent: Tokens[]
   /** What Codex said to close the turn just ended; empty if nothing. */
   turnReport: string

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { actionsText, fromThread, limitsOf, newSeen, subName, titleOf, usageOf } from '../../hooks/events'
+import { actionsText, fromThread, limitsOf, subName, titleOf, usageOf } from '../../hooks/events'
 import type { Ev } from '../../hooks/types'
 
 // What app-server sends -> what the transcript shows. The messages below are
@@ -8,6 +8,9 @@ import type { Ev } from '../../hooks/types'
 
 const text = (events: Ev[]): string => events.map(ev => (ev.t === 'text' ? ev.text : `<${ev.t}>`)).join('|')
 const completed = (item: Record<string, unknown>) => ({ method: 'item/completed', params: { threadId: 't', item } })
+
+/** A thread, by the tokens its context held at its last request. */
+const newSeen = (asked?: number) => ({ asked })
 
 describe("Codex's messages", () => {
   test('a message is taken whole once it is said, the one Codex marks as its final answer told apart', () => {

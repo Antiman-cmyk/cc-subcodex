@@ -6,15 +6,15 @@ import { CODEX_BRIEF, RESULT, toolsFor } from './bridge'
 import { claudeInstructions, findCodex, newUnmadeNote } from './codex-home'
 import { OWN_CODEX_HOME } from './config'
 import { HOST_MISSING, codexSearch, isWindows } from './host'
-import { aside, fromThread, limitsOf, newSeen, usageOf, type Item } from './events'
+import { aside, fromThread, limitsOf, usageOf, type Item } from './events'
 import { NEARLY, limitKey, limitText } from './usage'
 import { trace } from './log'
 import { newRun } from './runs'
-import { activityLine, answerRequest, isOwnThread, onSubThread, stillRunning } from './threads'
-import type { Agent, Conn, Rpc, Run } from './types'
+import { activityLine, answerRequest, isOwnThread, onSubThread } from './threads'
+import type { Agent, Conn, Rpc, Run, Sub, Thread } from './types'
 
-/** A turn that could not begin: says why, and ends, on no server. */
-function failedRun($: EngineInterface, text: string): Run {
+/** A turn that does not begin: says why, and ends, on no server. */
+export function failedRun($: EngineInterface, text: string): Run {
   const run = newRun($, newConn($, ''), () => run.fail(text))
   return run
 }
@@ -99,31 +99,33 @@ function codexRun(
   said: string[],
   prompt: string,
 ): Run {
-  const seen = newSeen(conn.contextTokens)
+  if (conn.thread !== undefined) conn.thread.asked = conn.thread.contextTokens
   /** True once this turn has started; earlier token counts are a resumed thread's. */
   let isUnderWay = false
 
   /** A notification about the agent's own thread, or about none. */
-  const onOwn = async (message: Rpc, item: Item | undefined): Promise<void> => {
+  const onOwn = async (message: Rpc, item: Item | undefined, own: Thread): Promise<void> => {
     if (message.method === 'turn/started') isUnderWay = true
     // Codex's first item of the turn: it has taken in what it was given.
     if (isUnderWay && item !== undefined && agent.unsent.some(text => agent.given.includes(text))) {
       agent.unsent = untaken(agent)
       await remember($, agentId, agent)
     }
-    if (message.method === 'turn/completed') conn.turnId = undefined
-    for (const ev of fromThread(message, seen)) await run.push(ev)
+    if (message.method === 'turn/completed') own.turnId = undefined
+    for (const ev of fromThread(message, own)) await run.push(ev)
   }
 
-  /** The tokens of a request of Codex's, or of a sub-agent's, which are reported as the agent's. */
-  const onTokens = (message: Rpc, isOwn: boolean): void => {
+  /** The tokens of a request of Codex's, or of a sub-agent's: reported by the agent that shows it, else by this one. */
+  const onTokens = (message: Rpc, isOwn: boolean, sub: Sub | undefined): void => {
     const { tokens, used } = usageOf(message.params ?? {})
     if (tokens === 0 || (isOwn && !isUnderWay)) return
-    agent.spent.push(used)
-    if (!isOwn) return
-    conn.contextTokens = tokens
+    const { spent } = sub?.run === undefined ? agent : sub
+    spent.push(used)
+    const thread = isOwn ? conn.thread : sub
+    if (thread === undefined) return
+    thread.contextTokens = tokens
     // A count with no input is Codex's compacted context, sent before the compaction's item.
-    if (used.input > 0) seen.asked = tokens
+    if (used.input > 0) thread.asked = tokens
   }
 
   /** The person's usage limits: kept for /subcodex; one nearly used up gets a line, once per server. */
@@ -136,25 +138,26 @@ function codexRun(
 
   /** Every message of the server no request waits for: of the agent's own thread, of no thread, and of Codex's sub-agents' threads. */
   const route = async (message: Rpc): Promise<void> => {
-    const thread = message.params?.threadId as string | null | undefined
-    const isOwn = isOwnThread(conn, thread)
+    const id = message.params?.threadId as string | null | undefined
+    const isOwn = isOwnThread(conn, id)
+    const sub = isOwn ? undefined : conn.subs.get(String(id))
     const item = message.params?.item as Item | undefined
+    // What a sub-agent does shows where the sub-agent is shown.
+    const shown = sub?.run ?? run
     if (message.id !== undefined && message.method !== undefined) {
-      await answerRequest($, conn, { ...message, id: message.id }, { run, isOwn })
+      await answerRequest($, conn, { ...message, id: message.id }, { run: shown, isOwn })
       return
     }
     if (item?.type === 'subAgentActivity') {
-      const line = activityLine($, conn, message, item, thread)
-      if (line !== undefined) await run.push(line)
+      const line = activityLine($, conn, message, item, id, agent)
+      if (line !== undefined) await shown.push(line)
       return
     }
-    if (message.method === 'thread/tokenUsage/updated') return onTokens(message, isOwn)
+    if (message.method === 'thread/tokenUsage/updated') return onTokens(message, isOwn, sub)
     if (message.method === 'account/rateLimits/updated') return onLimits(message)
-    if (!isOwn) return onSubThread(conn, String(thread), message)
-    if (message.method === 'turn/completed') {
-      for (const line of stillRunning(conn)) await run.push(line)
-    }
-    await onOwn(message, item)
+    // A thread Codex has not named as a sub-agent's is its reviewer's.
+    if (!isOwn) return sub === undefined ? undefined : onSubThread($, conn, sub, message, agent)
+    if (conn.thread !== undefined) await onOwn(message, item, conn.thread)
   }
 
   const begin = async (): Promise<void> => {
@@ -175,7 +178,7 @@ function codexRun(
     const unmade = newUnmadeNote($)
     if (unmade !== undefined) await run.push(aside(unmade))
     let asked = prompt
-    if (conn.threadId === undefined) {
+    if (conn.thread === undefined) {
       const settings = { ...policyFor(hasApprovalPolicy, effort), model, serviceTier }
       let id: string | undefined
       let opened: Rpc | undefined
@@ -205,7 +208,7 @@ function codexRun(
           asked = afresh(said, true)
         }
       }
-      conn.threadId = id
+      conn.thread = { id, turnId: undefined, contextTokens: undefined, asked: undefined }
       conn.route = route
       // A reopened thread's roots hold those the mod added (`agent.roots`): Codex's own are the rest.
       const given = opened?.result?.runtimeWorkspaceRoots
@@ -220,7 +223,7 @@ function codexRun(
     const roots = conn.roots === undefined ? undefined : rootsFor(conn.roots.base, conn.roots.now, await addedDirs($), isWindows($))
     if (roots !== undefined) trace($, `workspace roots ${JSON.stringify(roots)}`)
     const begun = await request($, conn, 'turn/start', {
-      threadId: conn.threadId,
+      threadId: conn.thread.id,
       input: inputOf(asked),
       model,
       effort,
@@ -228,7 +231,7 @@ function codexRun(
       runtimeWorkspaceRoots: roots,
     })
     if (begun.error !== undefined) return run.fail(`Codex could not start the turn: ${begun.error.message ?? 'unknown error'}`)
-    conn.turnId = begun.result?.turn?.id as string | undefined
+    conn.thread.turnId = begun.result?.turn?.id as string | undefined
     if (roots !== undefined && conn.roots !== undefined) {
       conn.roots.now = roots
       agent.roots = rootsWithout(roots, conn.roots.base, isWindows($))
@@ -238,7 +241,7 @@ function codexRun(
 
   const run = newRun($, conn, begin)
   // This turn's run takes the thread's messages from here, a later turn's after it.
-  if (conn.threadId !== undefined) conn.route = route
+  if (conn.thread !== undefined) conn.route = route
   return run
 }
 
@@ -252,11 +255,12 @@ export async function steer(
   $: EngineInterface,
   agentId: string,
   agent: Agent,
-  conn: Conn,
   text: string,
   isFramed: boolean,
 ): Promise<boolean> {
-  if (conn.threadId === undefined || conn.turnId === undefined || conn.hasEnded) return false
+  const { conn } = agent
+  const thread = conn?.thread
+  if (conn === undefined || thread?.turnId === undefined || conn.hasEnded) return false
   const id = conn.nextId++
   // The answer is read by whichever reader is reading the server.
   conn.waiting.set(id, async answer => {
@@ -265,7 +269,7 @@ export async function steer(
     await remember($, agentId, agent)
   })
   const input = inputOf(isFramed ? text : `A message from the agent that delegated this task, sent while you were working:\n${text}`)
-  await send($, conn, { id, method: 'turn/steer', params: { threadId: conn.threadId, expectedTurnId: conn.turnId, input } })
+  await send($, conn, { id, method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: thread.turnId, input } })
   return true
 }
 

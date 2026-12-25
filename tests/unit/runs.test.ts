@@ -50,13 +50,32 @@ describe('a run', () => {
     expect(conn.hasEnded).toBe(true)
   })
 
-  test("a read cut short with a row's hook leaves the run going; one cut short with a step's ends it", async $ => {
-    const conn = { ...connOf(), next: async () => Promise.reject(new Error('The operation was aborted.')) } as Conn
+  test("a read cut short with a row's hook leaves the run going; one cut short with a step's ends it, and the server if it is its own", async $ => {
+    for (const begin of [async () => undefined, undefined]) {
+      const conn = { ...connOf(), next: async () => Promise.reject(new Error('The operation was aborted.')) } as Conn
+      const run = newRun(engine($), conn, begin)
+      expect(await run.readOn()).toBe(false)
+      expect([conn.hasEnded, run.isOver]).toEqual([false, false])
+      expect(await run.pull()).toEqual({ t: 'done' })
+      expect([conn.hasEnded, run.isOver]).toEqual([begin !== undefined, true])
+    }
+  })
+
+  test('one on the server of another agent says so where that agent closes it', async $ => {
+    const conn = { ...connOf(), next: async () => { conn.hasEnded = true; throw new Error('$.process(/bin/sh) aborted') } } as Conn
+    const run = newRun(engine($), conn, undefined, 'Codex ended first.')
+    expect([await run.pull(), await run.pull()]).toEqual([{ t: 'text', text: 'Codex ended first.' }, { t: 'done' }])
+  })
+
+  test("stopped, it waits no longer, though the read in flight is another's", async $ => {
+    const conn = { ...connOf(), next: () => new Promise(() => undefined) } as Conn
+    const reader = newRun(engine($), conn, async () => undefined)
     const run = newRun(engine($), conn)
-    expect(await run.readOn()).toBe(false)
-    expect([conn.hasEnded, run.isOver]).toEqual([false, false])
-    expect(await run.pull()).toEqual({ t: 'done' })
-    expect([conn.hasEnded, run.isOver]).toEqual([true, true])
+    void reader.pull()
+    const waiting = run.pull()
+    run.stop()
+    expect(await waiting).toEqual({ t: 'done' })
+    expect([conn.hasEnded, reader.isOver]).toEqual([false, false])
   })
 
   test("keeps a command's end for its row; where that row has ended, the end is an event, for a row of its own", async $ => {

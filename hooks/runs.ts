@@ -9,26 +9,38 @@ import type { Conn, Ev, Run } from './types'
  * A Codex turn as one agent's transcript reads it: the events pushed to it,
  * which the agent's steps take in order (`pull`), and what is known of its
  * commands, which their rows wait for (`readOn`). Both read the server on, for
- * any thread. `begin` runs at the first pull.
+ * any thread. `begin` runs at the first pull; `ended` is said where the server
+ * ends before the turn does.
  */
-export function newRun($: EngineInterface, conn: Conn, begin?: () => Promise<void>): Run {
+export function newRun(
+  $: EngineInterface,
+  conn: Conn,
+  begin?: () => Promise<void>,
+  ended = 'Codex app-server ended before the turn did.',
+): Run {
   /** Output of commands whose row is not written yet, by Codex item. */
   const early = new Map<string, string>()
-  let hasBegun = false
+  /** Ends the wait of a pull. */
+  let wake = (): void => undefined
 
   /** Reads the server on by one message, which its route takes. */
   const read = async (): Promise<void> => {
-    if (!(await pump(conn)) && !run.isOver) await run.fail('Codex app-server ended before the turn did.')
+    if (!(await pump(conn)) && !run.isOver) await run.fail(ended)
+    for (const errand of run.errands.splice(0)) void errand()
   }
-  /** Ends the run after a read that failed: the agent was stopped, or the connection is gone. */
+  /** Ends the run after a read that failed: the server was closed, the agent was stopped, or the connection is gone. */
   const cut = async (error: unknown): Promise<void> => {
-    conn.hasEnded = true
+    if (conn.hasEnded) return run.fail(ended)
+    // Without `begin` the server is another agent's, which goes on where this one was stopped.
+    if (begin !== undefined || !isAbort(error)) conn.hasEnded = true
     if (isAbort(error)) await run.push({ t: 'done' })
     else await run.fail(`The connection to Codex failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   const run: Run = {
     events: [],
+    hasBegun: false,
+    errands: [],
     isOver: false,
     rows: new Map(),
     responses: 0,
@@ -39,6 +51,10 @@ export function newRun($: EngineInterface, conn: Conn, begin?: () => Promise<voi
     fail: async text => {
       await run.push({ t: 'text', text })
       await run.push({ t: 'done' })
+    },
+    stop: () => {
+      run.isOver = true
+      wake()
     },
     push: async ev => {
       if (ev.t === 'cmd_output') {
@@ -72,11 +88,16 @@ export function newRun($: EngineInterface, conn: Conn, begin?: () => Promise<voi
     },
     pull: async () => {
       try {
-        if (!hasBegun) {
-          hasBegun = true
+        if (!run.hasBegun) {
+          run.hasBegun = true
           await begin?.()
         }
-        while (run.events.length === 0 && !run.isOver) await read()
+        while (run.events.length === 0 && !run.isOver) {
+          await new Promise<void>((resolve, reject) => {
+            wake = resolve
+            read().then(resolve, reject)
+          })
+        }
       } catch (error) {
         await cut(error)
       }

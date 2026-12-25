@@ -98,7 +98,7 @@ function statementsOf(toml: string): Statement[] {
   /** What ends a value that spans lines: closing quotes, or bracket depth. */
   let closing: string | undefined
   let depth = 0
-  for (const line of toml.split('\n')) {
+  for (const line of toml.split(/\r?\n/)) {
     if (closing !== undefined || depth > 0) {
       all[all.length - 1]?.lines.push(line)
       if (closing === undefined) depth += depthOf(line)

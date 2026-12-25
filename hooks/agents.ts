@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import { findCodex, jsonOf } from './codex-home'
 import { AGENTS_DIR, COMPACT_MARK, FAST_TIER, TYPE } from './config'
-import type { Agent, Settings } from './types'
+import type { Agent, Conn, Settings, Sub } from './types'
 
 /** This session's Codex agents, by agent id. */
 export const agents = new Map<string, Agent>()
@@ -59,6 +59,8 @@ export const newAgent = (
   threadId: undefined,
   roots: [],
   conn: undefined,
+  subName: undefined,
+  sub: undefined,
   limits: new Map(),
   spent: [],
   turnReport: '',
@@ -71,15 +73,22 @@ export const newAgent = (
   relay: undefined,
 })
 
+/** Has an agent show a sub-agent of Codex's own, from the server that runs it. */
+export function showSub(agent: Agent, conn: Conn, sub: Sub): void {
+  Object.assign(agent, { conn, sub, subName: sub.name, threadId: sub.id, spent: sub.spent })
+}
+
 /**
  * Reads a leading `@codex [model=<id>] [effort=<level>] [fast] [cwd=<path>]`
- * line and the prompt after it. A value with spaces is in double quotes.
+ * line and the prompt after it. A value with spaces is in double quotes. The
+ * mod itself names a sub-agent's thread there (`thread=<id>`).
  */
-export function readDirective(prompt: string): { asked: Settings; cwd: string | undefined; rest: string } {
+export function readDirective(prompt: string): { asked: Settings; cwd: string | undefined; thread: string | undefined; rest: string } {
   const asked: Settings = { model: undefined, effort: undefined }
   let cwd: string | undefined
+  let thread: string | undefined
   const found = /^\s*@codex\b([^\n]*)\n?/.exec(prompt)
-  if (found === null) return { asked, cwd, rest: prompt }
+  if (found === null) return { asked, cwd, thread, rest: prompt }
   for (const [, key, quoted, bare, word] of (found[1] ?? '').matchAll(/(?:^|\s)(?:([^\s=]+)=(?:"([^"]*)"|(\S*))|(fast)(?=\s|$))/g)) {
     if (word !== undefined) asked.serviceTier = FAST_TIER
     const value = quoted ?? bare ?? ''
@@ -87,8 +96,9 @@ export function readDirective(prompt: string): { asked: Settings; cwd: string | 
     if (key === 'model') asked.model = value
     if (key === 'effort') asked.effort = value
     if (key === 'cwd') cwd = value
+    if (key === 'thread') thread = value
   }
-  return { asked, cwd, rest: prompt.slice(found[0].length) }
+  return { asked, cwd, thread, rest: prompt.slice(found[0].length) }
 }
 
 /**
@@ -120,7 +130,7 @@ export async function recordPath($: EngineInterface, agentId: string): Promise<s
 }
 
 /** What an agent's record holds of it: what a later session, or a reload, goes on from. */
-const KEPT = ['threadId', 'roots', 'settings', 'mode', 'cwd', 'caller', 'unsent', 'isWorkflow'] as const
+const KEPT = ['threadId', 'roots', 'settings', 'mode', 'cwd', 'caller', 'unsent', 'isWorkflow', 'subName'] as const
 export type AgentRecord = Partial<Pick<Agent, (typeof KEPT)[number]>>
 
 /** Each agent's latest record write, which the next one waits for. */

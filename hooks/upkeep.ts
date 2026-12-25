@@ -104,7 +104,7 @@ export async function upkeep($: EngineInterface, typed: string): Promise<string>
   const [verb, what] = typed.trim().split(/\s+/)
   if (verb === 'clean') {
     // A running server (in any session) has a session file open.
-    const isBusy = Number(seen.servers ?? 0) > 0 || [...agents.values()].some(agent => agent.conn !== undefined)
+    const isBusy = Number(seen.servers ?? 0) > 0 || [...agents.values()].some(agent => agent.conn?.hasEnded === false)
     if (what === 'all') {
       if (isBusy) return BUSY
       await run('wipe')

@@ -114,6 +114,23 @@ describe('a step written from what Codex does', () => {
     expect('ended' in result ? '' : result.answer).toBe('[Codex waited 2 s]\n\nFirst I look.')
   })
 
+  test("the agent's last message is what the step itself writes, or a text shown at once since", async () => {
+    const closing: Ev = { t: 'text', text: 'All done.', isClosing: true }
+    const line: Ev = { t: 'text', text: '[Codex waited 2 s]', isAside: true }
+    const lastOf = async (events: Ev[], then: Ev[] = []) => {
+      const run = runOf(events)
+      const { result } = await step(run, 'Bash', undefined, undefined, async function* () {
+        run.events.push(...then.splice(0))
+        return true
+      })
+      return 'ended' in result ? [result.last, result.own] : undefined
+    }
+    expect(await lastOf([line], [closing])).toEqual(['All done.', 'All done.'])
+    expect(await lastOf([closing, line])).toEqual(['[Codex waited 2 s]', 'All done.'])
+    expect(await lastOf([line, closing])).toEqual(['[Codex waited 2 s]\n\nAll done.', 'All done.'])
+    expect(await lastOf([{ t: 'text', text: 'Only this.' }])).toEqual(['Only this.', 'Only this.'])
+  })
+
   test('where that cannot be done, and for the closing message, the text is in the step itself', async () => {
     const asked: string[] = []
     const { chunks } = await step(runOf([{ t: 'text', text: 'First I look.' }]), 'Bash', undefined, undefined, async function* (text) {
