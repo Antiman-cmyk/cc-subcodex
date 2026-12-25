@@ -73,8 +73,14 @@ def upkeep_default(c: Case):
     later = claude(c, [say('Noted.')], resume=status.id)
     sent = [json.dumps(one['body']) for one in later.mocks.asked('anthropic')]
     c.check(sent and not any("Codex's own databases" in body for body in sent), 'the status is for the person alone: the next turn sends it to no model')
+    # A session file untouched since 1970, in folders of its own.
+    old = f'{c.home}/.claude/subcodex/codex-home/sessions/2025/01/02'
+    os.makedirs(old)
+    open(f'{old}/rollout-2025-01-02T03-04-05-0.jsonl', 'w').close()
+    os.utime(f'{old}/rollout-2025-01-02T03-04-05-0.jsonl', (0, 0))
     pruned = claude(c, [], prompt='/subcodex clean 3650').result
-    c.check('Removed 0 session files' in pruned and '1 agent records that pointed at no session' in pruned, f'`clean <days>` removed the stray record ({pruned[:160]!r})')
+    c.check('Removed 1 session files' in pruned and '1 agent records that pointed at no session' in pruned, f'`clean <days>` removed the old session file and the stray record ({pruned[:160]!r})')
+    c.check(not os.path.exists(os.path.dirname(os.path.dirname(old))), 'the folders the old file left empty are gone')
     c.check(not os.path.exists(stray) and all(os.path.exists(path) for path in records), "the stray record is gone, the agent's own stays")
 
     # A pid file that names a running app-server: a server at work (on Windows, a pid file held open). Then one

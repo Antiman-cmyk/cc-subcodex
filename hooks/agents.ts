@@ -1,43 +1,11 @@
 import type { EngineInterface } from 'claude-code'
 
 import { findCodex, jsonOf } from './codex-home'
-import { AGENTS_DIR, COMPACT_MARK, FAST_TIER, TYPE } from './config'
+import { AGENTS_DIR, COMPACT_MARK, FAST_TIER, OWN_MODEL } from './config'
 import type { Agent, Conn, Settings, Sub } from './types'
 
 /** This session's Codex agents, by agent id. */
 export const agents = new Map<string, Agent>()
-/** Whether each agent met so far is a Codex agent. */
-const noted = new Map<string, boolean>()
-
-/** Notes an agent's type, as its spawn gives it. */
-export const noteType = (agentId: string, type: string): void => {
-  noted.set(agentId, type === TYPE)
-}
-
-/** Lookups of agents the session does not list. */
-const misses = new Map<string, number>()
-
-/**
- * Whether an agent is a Codex agent: as noted, as the session lists it, else
- * where the mod keeps a record of it (a workflow's agents are not listed). An
- * agent still starting is listed a moment later, so only a third miss is final.
- */
-export async function isCodexAgent($: EngineInterface, agentId: string | undefined): Promise<boolean> {
-  if (agentId === undefined) return false
-  const known = agents.has(agentId) || noted.get(agentId)
-  if (known !== undefined) return known
-  const info = (await $.agent.list()).find(agent => agent.id === agentId)
-  const path = info === undefined ? await recordPath($, agentId) : undefined
-  const isKept = path !== undefined && (await $.fs.exists(path).catch(() => false))
-  if (info === undefined && !isKept) {
-    const missed = (misses.get(agentId) ?? 0) + 1
-    misses.set(agentId, missed)
-    if (missed < 3) return false
-  }
-  const isCodex = isKept || info?.type === TYPE
-  noted.set(agentId, isCodex)
-  return isCodex
-}
 
 export const newAgent = (
   settings: Settings,
@@ -159,18 +127,18 @@ export async function recordOf($: EngineInterface, agentId: string): Promise<Age
   return path === undefined ? undefined : jsonOf<AgentRecord>($, path)
 }
 
-/** An agent's record: kept in memory, else restored from its file. */
-export async function agentOf(
-  $: EngineInterface,
-  agentId: string,
-): Promise<Agent | undefined> {
+/**
+ * A Codex agent: kept in memory, else restored from its record, which each
+ * has, or begun anew where that is gone and its `model` is one of ours.
+ * Undefined for any other agent.
+ */
+export async function agentOf($: EngineInterface, agentId: string, model = ''): Promise<Agent | undefined> {
   const known = agents.get(agentId)
   if (known !== undefined) return known
-  if (!(await isCodexAgent($, agentId))) return undefined
   const kept = await recordOf($, agentId)
   // Its spawn may have ended meanwhile.
   const since = agents.get(agentId)
-  if (since !== undefined) return since
+  if (since !== undefined || (kept === undefined && !OWN_MODEL.test(model))) return since
   const agent: Agent = { ...newAgent(kept?.settings ?? (await settingsFor($, '')), undefined, undefined), ...kept }
   agents.set(agentId, agent)
   return agent

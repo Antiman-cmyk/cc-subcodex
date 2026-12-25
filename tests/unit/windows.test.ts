@@ -27,6 +27,7 @@ const windowsOf = (there: Set<string> = new Set()) =>
     },
     process: { run: async () => ({ stdout: 'C:\\c\\codex.exe', stderr: '', exitCode: 0 }) },
     session: { root: async () => 'C:\\w' },
+    settings: { read: async () => undefined },
     fs: { exists: async (path: string) => there.has(path), read: async () => Promise.reject(new Error('ENOENT')) },
   }) as unknown as EngineInterface
 
@@ -70,10 +71,10 @@ describe('the host commands', () => {
 
   test('on Windows they are PowerShell 7 scripts, their arguments PowerShell literals', () => {
     // A script goes on stdin, its arguments with it, and the command line stays short.
-    const look = hostCommand(windowsOf(), 'look', ["C:\\Users\\it's ‘p’\\.claude\\subcodex"])
-    expect(look.argv.slice(0, -1)).toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
-    expect(look.stdin).toContain("$a = @('C:\\Users\\it''s ‘‘p’’\\.claude\\subcodex')")
-    expect(look.argv.join(' ').length).toBeLessThan(1_000)
+    const servers = hostCommand(windowsOf(), 'servers', ["C:\\Users\\it's ‘p’\\.claude\\subcodex"])
+    expect(servers.argv.slice(0, -1)).toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+    expect(servers.stdin).toContain("$a = @('C:\\Users\\it''s ‘‘p’’\\.claude\\subcodex')")
+    expect(servers.argv.join(' ').length).toBeLessThan(1_000)
     // The server's helper takes its script and arguments on stdin up to a NUL, and the rest of its stdin is the
     // server's: the command line stays within the 8,191 characters cmd takes, as for the Microsoft Store's PowerShell.
     const serve = hostCommand(windowsOf(), 'serve', ['C:\\run\\x.pid', 'C:\\mod', 'C:\\own', 'C:\\mod\\config.toml.x', 'auth.json', '--', 'C:\\c\\codex.exe'])

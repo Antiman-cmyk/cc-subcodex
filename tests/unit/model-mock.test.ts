@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import { toolsFor, RESULT } from '../../hooks/bridge'
 import { agents, newAgent } from '../../hooks/agents'
 import { CHECKPOINT, OWN_CALL } from '../../hooks/config'
-import { LOCAL_MODEL, channel, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
+import { LOCAL_MODEL, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
 
 describe('local model response mock', () => {
   test('JSON and SSE preserve the exact tool input and bind the acknowledgement to its ID', () => {
@@ -46,7 +46,7 @@ describe('local model response mock', () => {
   test('HTTP interception is per agent, preserves unrelated requests, and answers one of an earlier copy of the mod', async () => {
     let handler: (...args: any[]) => Promise<any> = async () => undefined
     let catcher: (...args: any[]) => any = () => undefined
-    registerModelMock(((_event: string, callback: typeof handler) => {
+    registerModelMock(((_event: string, _only: unknown, callback: typeof handler) => {
       handler = callback
       return { catch: (callback: typeof catcher) => { catcher = callback } }
     }) as unknown as Parameters<Register>[0])
@@ -63,9 +63,7 @@ describe('local model response mock', () => {
       headers: { 'X-Claude-Code-Agent-Id': id }, body: JSON.stringify({ model, safeguards: safeguards ? [{ type: 'dangerous_tool_use' }] : [] }),
     } })
     try {
-      channel.isOpen = undefined
       const a = await handler($, event('mock-test-a'), next)
-      expect(channel.isOpen).toBe(true)
       const b = await handler($, event('mock-test-b'), next)
       expect(JSON.parse(a.value.text).content[0].input.message).toBe('first')
       expect(JSON.parse(b.value.text).content[0].input.message).toBe('second')

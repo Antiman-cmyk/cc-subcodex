@@ -147,13 +147,13 @@ describe('a step written from what Codex does', () => {
   })
 
   test("something Codex asks of the session is a row of the mod's own tool, remembered with the request to answer", async () => {
-    const asked: Ev = { t: 'ctool', rpc: 7, name: 'message_parent', args: { message: 'halfway there' } }
+    const asked: Ev = { t: 'ctool', rpc: 7, name: 'mcp__easel__chart', args: { title: 'Halfway' } }
     const run = runOf([asked])
     const { result } = await step(run)
     expect('ended' in result).toBe(false)
     if ('ended' in result) return
     expect(result.toolUses[0]?.name).toBe('mcp__subcodex__claude_tool')
-    expect(result.toolUses[0]?.input).toEqual({ name: 'message_parent', arguments: { message: 'halfway there' } })
+    expect(result.toolUses[0]?.input).toEqual({ name: 'mcp__easel__chart', arguments: { title: 'Halfway' } })
     expect([...run.rows.values()]).toEqual([asked])
   })
 })

@@ -15,11 +15,8 @@ export type MockRequest =
   | { kind: 'call'; name: 'SubagentHandback' | 'SendMessage' | 'StructuredOutput'; input: Record<string, unknown> }
   | { kind: 'error'; message: string }
 
-/**
- * Whether the engine gives this mod its model requests, the only way to answer
- * one locally: true once one came, false once a local answer was not taken.
- */
-export const channel: { isOpen: boolean | undefined } = { isOpen: undefined }
+/** Whether the engine gives this mod its agents' model requests, the only way to answer one locally: false once a local answer was not taken. */
+export const channel = { isOpen: true }
 
 /** One request per agent, held only while its native step is being consumed. */
 export const mockRequests = new Map<string, MockRequest>()
@@ -27,8 +24,11 @@ export const mockRequests = new Map<string, MockRequest>()
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** The header in which the engine names the agent a request is for. */
+const AGENT_HEADER = 'x-claude-code-agent-id'
+
 const requestAgentId = (headers: Record<string, string> | undefined): string | undefined =>
-  Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === 'x-claude-code-agent-id')?.[1]
+  Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === AGENT_HEADER)?.[1]
 
 /** The native workflow tool's schema, as actually supplied by the engine. */
 export function outputSchema(body: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -85,11 +85,12 @@ export function mockResponse(request: MockRequest, stream: boolean, id: string):
 }
 
 export function registerModelMock(on: Parameters<Register>[0]): void {
-  on('http.fetch', async ($, e, next) => {
+  on('http.fetch', { init: { headers: { [AGENT_HEADER]: /./ } } }, async ($, e, next) => {
     if (next.origin.plugin !== 'engine') return next(e)
-    channel.isOpen ??= true
     const id = requestAgentId(e.init?.headers)
     const agent = id === undefined ? undefined : agents.get(id)
+    // Another agent's request is passed on unread.
+    if (agent === undefined && !String(e.init?.body).includes(LOCAL_MODEL)) return next(e)
     let body: unknown
     try { body = typeof e.init?.body === 'string' ? JSON.parse(e.init.body) : undefined } catch { /* Checked below. */ }
     const local = object(body) && body.model === LOCAL_MODEL ? body : undefined

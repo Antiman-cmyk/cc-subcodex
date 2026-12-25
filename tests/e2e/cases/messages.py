@@ -7,7 +7,7 @@ import time
 from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, is_codex_model, no_claude_spend, sub_id, told, until_running
 from ..mocks import LINES, agent_id, answer, call, latest, outputs, pause, run, run_for, say, sh, use, wait_on
 
-SEND = [[use('message_parent', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
+SEND = [[use('send_message_to_user_async', namespace='functions', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
 
 
 def _until(seen: list) -> None:
@@ -24,7 +24,7 @@ def _heard(body: dict) -> dict:
 
 def _main() -> list:
     # The message and the agent's result may come together or one after the other.
-    return [codex_task('Tell me when you are halfway, then count the lines of notes.txt.'), say('Waiting.'), _heard, _heard]
+    return [codex_task('Tell me when you are halfway, then count the lines of notes.txt.', head='@codex model=gpt-6.3-astra'), say('Waiting.'), _heard, _heard]
 
 
 @case
@@ -109,10 +109,9 @@ def steer_running_auto(c: Case):
 @case
 def message_auto_denied(c: Case):
     c.plain()
-    codex = [[use('message_parent', message='MUST-NOT-DELIVER')],
-             lambda body: answer('DELIVERY-DENIED' if any('Not sent' in one for one in outputs(body)) else 'DELIVERED')]
-    s = claude(c, [codex_task('Send a message, and say whether it was delivered.')], codex, mode='auto', extra=('--disallowedTools', 'SendMessage'))
-    c.check('DELIVERY-DENIED' in s.report(), 'the native deny is returned to Codex, which can finish normally')
+    codex = [[use('send_message_to_user_async', namespace='functions', message='MUST-NOT-DELIVER')], answer('All done.')]
+    s = claude(c, [codex_task('Send a message.', head='@codex model=gpt-6.3-astra')], codex, mode='auto', extra=('--disallowedTools', 'SendMessage'))
+    c.check('All done.' in s.report(), f'Codex finishes normally ({s.report()!r})')
     c.check(not [call for call in s.calls('SendMessage') if call['error'] is False], 'no denied message was delivered')
     no_claude_spend(c, s)
 

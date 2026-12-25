@@ -197,12 +197,10 @@ export async function settle(
   agent.relay = undefined
   if (relay.tool === 'StructuredOutput' && isLetThrough) agent.hasResult = true
   trace($, `${relay.tool}: ${isLetThrough ? 'let through' : `not let through (${why})`}`)
-  const told = {
-    SendMessage: isLetThrough ? 'Sent. Keep working: a reply, if any, arrives as a new user message.' : `Not sent: ${why}`,
-    StructuredOutput: isLetThrough
-      ? 'The workflow result was accepted.'
-      : `The Claude Code session refused this result: ${why}\n\nAddress that, then submit the workflow result again.`,
-  }[relay.tool]
+  // A message was sent with a tool of Codex's own, which waits for no answer.
+  const told = isLetThrough
+    ? 'The workflow result was accepted.'
+    : `The Claude Code session refused this result: ${why}\n\nAddress that, then submit the workflow result again.`
   await agent.run?.reply(relay.rpc, toolAnswer(told, isLetThrough))
 }
 
@@ -317,7 +315,7 @@ export async function* agentStep(
   // A text as a response of the engine's own, up to the end of its one block, when the engine shows it. The response
   // is read to its end: of one cut short the engine would guess the tokens, and count them as Claude's.
   const say = async function* (text: string): AsyncGenerator<TurnStepChunk, boolean> {
-    if (channel.isOpen !== true || text.trim() === '') return false
+    if (!channel.isOpen || text.trim() === '') return false
     let isSaid = false
     let isOver = false
     for await (const chunk of mockStep({ kind: 'say', text, model: e.model })) {

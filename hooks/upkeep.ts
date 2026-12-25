@@ -1,16 +1,15 @@
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, FsEntry } from 'claude-code'
 
 import { agents, type AgentRecord } from './agents'
 import { findCodex, jsonOf, loginOf, unmadeNote } from './codex-home'
-import { AGENTS_DIR, DATA_DIR, OWN_CODEX_HOME, PLUGIN } from './config'
-import { HOST_MISSING, codexSearch, hostRun, isAbsolute, type Op } from './host'
+import { AGENTS_DIR, CODEX_HOME, DATA_DIR, OWN_CODEX_HOME, PLUGIN, RUN_DIR } from './config'
+import { HOST_MISSING, codexSearch, hostRun, isAbsolute } from './host'
 import { limitKey, limitText } from './usage'
 import type { Limit } from './types'
 
 // `/subcodex`: the mod's status (Codex, defaults, login, last usage limits),
 // what it keeps on disk (session files, agent records), and cleaning that up
-// by age or entirely. The host operations `look`, `prune` and `wipe`
-// (host.ts) do the disk work.
+// by age or entirely.
 
 /** The command's name. */
 export const COMMAND = PLUGIN
@@ -70,9 +69,30 @@ const HOW = [
   `/${COMMAND} clean all      removes all of it, Codex's own databases included: for before uninstalling the mod.`,
 ].join('\n')
 
+type Entry = FsEntry & { path: string }
+
+/** Everything under a folder, a folder after what is in it; links are named, not followed. */
+async function walk($: EngineInterface, folder: string): Promise<Entry[]> {
+  const entries = await $.fs.list(folder).catch(() => [])
+  const found = await Promise.all(
+    entries.map(async entry => {
+      const path = `${folder}/${entry.name}`
+      return [...(entry.kind === 'dir' ? await walk($, path) : []), { ...entry, path }]
+    }),
+  )
+  return found.flat()
+}
+
+/** The size of files together, in words. */
+function sizeOf(files: Entry[]): string {
+  const bytes = files.reduce((sum, file) => sum + file.size, 0)
+  const at = Math.min(3, Math.floor(Math.log2(Math.max(1, bytes)) / 10))
+  return `${(bytes / 1024 ** at).toFixed(at === 0 ? 0 : 1)}${'BKMG'[at]}`
+}
+
 /** Removes the agent records whose thread has no session file left; returns how many. */
-async function forget($: EngineInterface, home: string, left: string): Promise<number> {
-  const has = (thread: string | undefined): boolean => thread !== undefined && left.includes(thread)
+async function forget($: EngineInterface, home: string, left: Entry[]): Promise<number> {
+  const has = (thread: string | undefined): boolean => thread !== undefined && left.some(file => file.name.includes(thread))
   const folder = `${home}/${AGENTS_DIR}`
   const gone: string[] = []
   for (const entry of await $.fs.list(folder).catch(() => [])) {
@@ -93,44 +113,54 @@ export async function upkeep($: EngineInterface, typed: string): Promise<string>
   if (home === '') return 'Your home directory could not be found, so nothing was looked at or removed.'
   if (isHostMissing) return [...(await standing($)), '', 'Nothing on disk was looked at or removed.'].join('\n')
   const data = `${home}/${DATA_DIR}`
-  const run = async (op: Op, ...more: string[]): Promise<string> => (await hostRun($, op, [data, ...more])).stdout
-  const seen = Object.fromEntries(
-    (await run('look'))
-      .split('\n')
-      .filter(line => line.includes('='))
-      .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
-  ) as Record<string, string | undefined>
+  const all = await walk($, data)
+  const within = (folder: string, name: RegExp): Entry[] =>
+    all.filter(entry => entry.kind === 'file' && entry.path.startsWith(`${home}/${folder}/`) && name.test(entry.name))
+  const sessions = [...within(`${CODEX_HOME}/sessions`, /^rollout-/), ...within(`${CODEX_HOME}/archived_sessions`, /^rollout-/)]
+  const records = within(AGENTS_DIR, /\.json$/)
+  const state = within(CODEX_HOME, /\.sqlite/)
+  const oldest = sessions.map(file => file.name.slice('rollout-'.length).slice(0, 10)).sort()[0]
 
   const [verb, what] = typed.trim().split(/\s+/)
   if (verb === 'clean') {
     // A running server (in any session) has a session file open.
-    const isBusy = Number(seen.servers ?? 0) > 0 || [...agents.values()].some(agent => agent.conn?.hasEnded === false)
+    const servers = Number((await hostRun($, 'servers', [`${home}/${RUN_DIR}`])).stdout)
+    const isBusy = servers > 0 || [...agents.values()].some(agent => agent.conn?.hasEnded === false)
     if (what === 'all') {
       if (isBusy) return BUSY
-      await run('wipe')
-      await forget($, home, '')
+      await hostRun($, 'wipe', [data])
+      await forget($, home, [])
       await $.store.delete(LIMITS)
-      return `Removed ${seen.sessions ?? 0} session files and ${seen.records ?? 0} agent records. ${data} is gone; the next Codex agent makes it anew.`
+      return `Removed ${sessions.length} session files and ${records.length} agent records. ${data} is gone; the next Codex agent makes it anew.`
     }
     const days = Number(what)
     if (what === undefined || !Number.isInteger(days) || days < 0) return `Say how old, or all.\n${HOW}`
     if (isBusy && days === 0) return BUSY
-    const [files = '0', ...left] = (await run('prune', String(days))).trim().split('\n')
-    const gone = await forget($, home, left.join('\n'))
-    return `Removed ${files} session files last written more than ${days} days ago, and ${gone} agent records that pointed at no session.`
+    const cut = Date.now() - days * 86_400_000
+    const left: Entry[] = []
+    for (const file of sessions) {
+      const isGone = file.mtimeMs < cut && (await $.fs.remove(file.path).then(() => true, () => false))
+      if (!isGone) left.push(file)
+    }
+    // Only an empty folder is removed.
+    for (const { kind, path } of all) {
+      if (kind === 'dir' && path.startsWith(`${home}/${CODEX_HOME}/sessions/`)) await $.fs.remove(path).catch(() => undefined)
+    }
+    const gone = await forget($, home, left)
+    return `Removed ${sessions.length - left.length} session files last written more than ${days} days ago, and ${gone} agent records that pointed at no session.`
   }
 
   const stands = await standing($)
-  if (seen.kept !== 'yes') {
+  if (all.length === 0) {
     return [...stands, '', 'Nothing is kept on disk yet: no Codex agent has run.'].join('\n')
   }
   return [
     ...stands,
     '',
-    `Kept under ${data} (${seen.size ?? '?'}):`,
-    `- ${seen.sessions ?? 0} Codex session files${seen.oldest ? `, the oldest from ${seen.oldest}` : ''}: Codex's own full record of each agent's work, which a later message to an agent resumes from.`,
-    `- ${seen.records ?? 0} agent records: which Codex thread each agent goes on in.`,
-    `- Codex's own databases${seen.state === undefined ? '' : ` (${seen.state})`}: its index of threads, and its diagnostic logs, which Codex prunes itself.`,
+    `Kept under ${data} (${sizeOf(all)}):`,
+    `- ${sessions.length} Codex session files${oldest === undefined ? '' : `, the oldest from ${oldest}`}: Codex's own full record of each agent's work, which a later message to an agent resumes from.`,
+    `- ${records.length} agent records: which Codex thread each agent goes on in.`,
+    `- Codex's own databases${state.length === 0 ? '' : ` (${sizeOf(state)})`}: its index of threads, and its diagnostic logs, which Codex prunes itself.`,
     '',
     HOW,
   ].join('\n')

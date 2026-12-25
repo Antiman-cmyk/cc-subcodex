@@ -3,11 +3,9 @@ import type { EngineInterface, Register } from 'claude-code'
 import {
   agentOf,
   agents,
-  isCodexAgent,
   isSaid,
   merged,
   newAgent,
-  noteType,
   readDirective,
   recordOf,
   remember,
@@ -26,6 +24,7 @@ import {
   MORE_WORK,
   NAME,
   OWN_CALL,
+  OWN_MODEL,
   ROW_OUTPUT_HEAD,
   ROW_OUTPUT_TAIL,
   STILL_RUNNING_MS,
@@ -45,10 +44,12 @@ import type { Agent, Ev } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
 import { commandTool, isAbsolute, learnSystem } from './host'
 
-// The mod's hooks. Codex supplies every step of its agents (steps.ts). What an
-// agent says to the session goes through the engine's own tools, which keep
-// delivery, permissions and task state: called by a local model response in
-// auto mode (model-mock.ts), by a step the mod writes in the others.
+// The mod's hooks. Each names what it is for outright wherever it can (a tool,
+// the agent type, an agent at all): the engine then hands the mod nothing else
+// of Claude's own work. Codex supplies every step of its agents (steps.ts).
+// What an agent says to the session goes through the engine's own tools, which
+// keep delivery, permissions and task state: called by a local model response
+// in auto mode (model-mock.ts), by a step the mod writes in the others.
 
 /**
  * Something said to an agent, as the engine words it for any agent: kept in its
@@ -143,15 +144,10 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('agent.spawn', async ($, e, next) => {
-    if (e.subagentType !== TYPE) {
-      const other = await next(e)
-      if (other.agentId !== undefined) noteType(other.agentId, e.subagentType)
-      return other
-    }
+  on('agent.spawn', { subagentType: TYPE }, async ($, e, next) => {
     // A message resumes an agent: it keeps its settings; its mode is refreshed.
     if (e.resume !== undefined) {
-      const resumed = await agentOf($, e.resume.agentId)
+      const resumed = await agentOf($, e.resume.agentId, codexModel(undefined))
       if (resumed !== undefined) resumed.mode = e.permissionMode ?? resumed.mode
       return next(e)
     }
@@ -167,7 +163,6 @@ export const register: Register = on => {
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
     const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
     if (begun.agentId !== undefined) {
-      noteType(begun.agentId, TYPE)
       const agent = newAgent(settings, mode, cwd ?? e.cwd)
       agent.caller = e.parentAgentId
       agent.task = task
@@ -192,7 +187,7 @@ export const register: Register = on => {
   })
 
   // What begins a turn of an agent: its task, or the message that woke it.
-  on('turn.start', async ($, e, next) => {
+  on('turn.start', { agentId: /./ }, async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
     if (e.agentId !== undefined && agent !== undefined && e.text.trim() !== '') {
       agent.turnId = e.turnId
@@ -206,7 +201,7 @@ export const register: Register = on => {
   // main loop's responses do not stream through the mod.
   on('turn.step', { agentId: /./ }, async function* ($, e, next) {
     const agentId = String(e.agentId)
-    const agent = await agentOf($, agentId)
+    const agent = OWN_MODEL.test(e.model) ? await agentOf($, agentId, e.model) : agents.get(agentId)
     if (agent === undefined) return yield* next(e)
     try {
       return yield* agentStep($, e, next, agentId, agent, commandRow)
@@ -221,12 +216,11 @@ export const register: Register = on => {
   on('tool.offer', { tool: [CHECKPOINT, CLAUDE_TOOL] }, (_$, e) => ({ isOffered: e.subagentType === TYPE }))
 
   // A local boundary between mirrored work and native protocol steps.
-  on('tool.call', { tool: CHECKPOINT }, async ($, e) => {
-    if (e.agentId === undefined || (await agentOf($, e.agentId)) === undefined) {
-      return { deny: 'subcodex: only the mod raises a checkpoint, inside a Codex agent.' }
-    }
-    return { result: 'Codex protocol checkpoint.' }
-  })
+  on('tool.call', { tool: CHECKPOINT }, (_$, e) =>
+    OWN_CALL.test(e.tool_use_id)
+      ? { result: 'Codex protocol checkpoint.' }
+      : { deny: 'subcodex: only the mod raises a checkpoint, inside a Codex agent.' },
+  )
 
   // A checkpoint's row and its result are drawn as nothing, unless it failed or was cut.
   on('ui.render', { component: ['ToolUse', 'ToolResult'], props: { tool: CHECKPOINT } }, ($, e, next) =>
@@ -249,10 +243,7 @@ export const register: Register = on => {
     }
     if (name === MESSAGE) {
       const message = String(args.message ?? '').trim()
-      if (message === '') {
-        await run.reply(rpc, toolAnswer('Not sent: the message is empty.', false))
-        return { result: 'Codex asked to send an empty message; nothing was sent.' }
-      }
+      if (message === '') return { result: 'Codex asked to send an empty message; nothing was sent.' }
       const input = { to: agent.caller ?? 'main', summary: 'Message from Codex', message }
       agent.relay = { rpc, tool: 'SendMessage', input, isWritten: false }
       return { result: 'Codex queued a message to its caller; the next native call delivers it.' }
@@ -271,16 +262,16 @@ export const register: Register = on => {
   })
 
   // A message to an agent during its turn, from its caller, another agent or the person, comes as a row of its transcript.
-  on('session.append', { message: { name: 'queued_command' } }, async ($, e, next) => {
+  on('session.append', { agentId: /./, message: { name: 'queued_command' } }, async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
     const text = rowText(e.message.content)
     if (e.agentId !== undefined && agent !== undefined && isSaid(text)) await hear($, e.agentId, agent, text)
     return next(e)
   })
 
-  // Handle native submissions and guard against a premature handback. A
-  // pattern, as the types do not name all three tools.
-  on('tool.call', { tool: /^(SendMessage|StructuredOutput|SubagentHandback)$/, tool_use_id: OWN_CALL }, async ($, e, next) => {
+  // Handle native submissions and guard against a premature handback. The
+  // types do not name all three tools.
+  on('tool.call', { agentId: /./, tool: ['SendMessage', 'StructuredOutput', 'SubagentHandback'] as unknown as RegExp, tool_use_id: OWN_CALL }, async ($, e, next) => {
     const tool = e.tool as string
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     const relay = agent?.relay
@@ -300,13 +291,13 @@ export const register: Register = on => {
   })
 
   // Codex has its sub-agents' results itself.
-  on('agent.report', (_$, e, next) => (agents.get(e.agentId)?.subName !== undefined ? { consumed: 'Codex has the result of its own sub-agent' } : next(e)))
+  on('agent.report', { subagentType: TYPE }, (_$, e, next) => (agents.get(e.agentId)?.subName !== undefined ? { consumed: 'Codex has the result of its own sub-agent' } : next(e)))
 
   // A SubagentStop hook that keeps a Codex agent from ending: Codex is given
   // the hook's output in another turn of its thread, and then ends again.
   // The engine ends an agent with a workflow result whatever the hook says, and
   // Codex alone says when its own sub-agents end.
-  on('classic.SubagentStop', async ($, e, next) => {
+  on('classic.SubagentStop', { agent_type: TYPE }, async ($, e, next) => {
     const decided = await next(e)
     const agent = agents.get(e.agent_id)
     if (agent?.subName !== undefined) return { ...decided, block: undefined }
@@ -319,8 +310,8 @@ export const register: Register = on => {
 
   // Compacts a Codex agent's context without a model: one line in place of
   // its rows. The saved transcript is whole; Codex compacts its own context.
-  on('session.compact', async ($, e, next) => {
-    if (!(await isCodexAgent($, e.agentId))) return next(e)
+  on('session.compact', { agentId: /./ }, async ($, e, next) => {
+    if (e.agentId === undefined || (await agentOf($, e.agentId)) === undefined) return next(e)
     if (e.trigger === 'precompute') return { skip: 'subcodex cuts a Codex agent\'s context when it is due' }
     trace($, `agent ${String(e.agentId).slice(-6)}: context cut down, ${e.messages.length} rows to 1`)
     const text = `${COMPACT_MARK} The earlier rows of this agent's transcript are left out of this context. They were Codex at work: what it said, the commands it ran and their output. Codex itself still has all of it, and the saved transcript is whole. Nothing is asked of you by this line.`
@@ -328,7 +319,7 @@ export const register: Register = on => {
   })
 
   // The agent's turn is over: interrupt a Codex turn still in flight, close the server.
-  on('turn.complete', async ($, e, next) => {
+  on('turn.complete', { agentId: /./ }, async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : agents.get(e.agentId)
     if (agent !== undefined) {
       const isMidTurn = agent.run !== undefined
@@ -360,11 +351,11 @@ export const register: Register = on => {
   })
 
   // Edit and Write rows show edits Codex has made: the tools never run.
-  on('tool.call', { tool: /^(Edit|Write)$/, tool_use_id: OWN_CALL }, (_$, e) => editAnswer(String(e.agentId), e.tool_use_id))
+  on('tool.call', { agentId: /./, tool: ['Edit', 'Write'], tool_use_id: OWN_CALL }, (_$, e) => editAnswer(String(e.agentId), e.tool_use_id))
     .catch(() => ({ deny: 'subcodex: mirroring this edit failed.' }))
 
   // Command rows (`commandRow`) show commands Codex has run: the tools never run.
-  on('tool.call', { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL }, ($, e, next) => commandAnswer($, e, next.signal))
+  on('tool.call', { agentId: /./, tool: ['Bash', 'PowerShell'], tool_use_id: OWN_CALL }, ($, e, next) => commandAnswer($, e, next.signal))
     .catch(() => ({ deny: 'subcodex: mirroring this command failed.' }))
 }
 

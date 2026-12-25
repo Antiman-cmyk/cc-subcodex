@@ -105,7 +105,7 @@ def patch(text: str) -> dict:
 
 
 def use(name: str, namespace: str | None = None, **args: Any) -> dict:
-    """Codex calls a tool the mod gave it: a session tool (in its namespace), or message_parent, workflow_result."""
+    """Codex calls a tool the mod gave it: a session tool (in its namespace), or workflow_result."""
     return {'type': 'function_call', 'name': name, 'arguments': json.dumps(args), **({'namespace': namespace} if namespace else {})}
 
 

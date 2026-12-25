@@ -153,16 +153,16 @@ export async function answerRequest(
   if (message.method === 'item/tool/call') {
     const asked = (message.params?.arguments ?? {}) as Record<string, unknown>
     const name = claudeName(message.params?.namespace as string | null | undefined, String(message.params?.tool ?? ''))
-    if (!target.isOwn && (name === MESSAGE || name === RESULT)) {
+    if (!target.isOwn && name === RESULT) {
       const text = `Not done: ${name} is for the agent's own thread; a sub-agent reports to the thread that started it.`
       await send($, conn, { id: message.id, result: toolAnswer(text, false) })
       return
     }
-    await target.run.push({ t: 'ctool', rpc: message.id, name, args: name === MESSAGE ? { message: String(asked.message ?? '') } : asked })
+    await target.run.push({ t: 'ctool', rpc: message.id, name, args: asked })
     return
   }
   if (message.method === 'item/tool/requestUserInput' && target.isOwn) {
-    // It goes to the caller as message_parent's do, and Codex goes on without waiting.
+    // It goes to the caller as a message, and Codex goes on without waiting.
     const questions = (message.params?.questions ?? []) as { id?: string; question?: string; options?: { label?: string }[] | null }[]
     const text = questions.map(one => [one.question, ...(one.options ?? []).map(option => `- ${option.label}`)].join('\n')).join('\n\n')
     await target.run.push({ t: 'ctool', name: MESSAGE, args: { message: text } })

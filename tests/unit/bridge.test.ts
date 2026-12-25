@@ -59,8 +59,8 @@ describe('the session tools as Codex is given them', () => {
 
   test('a new thread gets the message tool, the result tool only with a schema, then the session tools', () => {
     const schema = { type: 'object', properties: { answer: { type: 'integer' } } }
-    expect(toolsFor(undefined, tools).map(tool => tool.name)).toEqual([MESSAGE, 'claude_easel', 'claude_0f3e2d1c-5b6a-4c7d-8e9f-a0b1c2d3e4f5'])
-    expect(toolsFor(schema, []).map(tool => tool.name)).toEqual([MESSAGE, RESULT])
+    expect(toolsFor(undefined, tools).map(tool => tool.name)).toEqual(['claude_easel', 'claude_0f3e2d1c-5b6a-4c7d-8e9f-a0b1c2d3e4f5'])
+    expect(toolsFor(schema, []).map(tool => tool.name)).toEqual([RESULT])
   })
 })
 

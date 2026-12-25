@@ -4,30 +4,18 @@ import { PLUGIN, TOOL_RESULT_CHARS } from './config'
 
 // The tools Codex is given as a client of app-server: the tools the Claude
 // session has connected (MCP servers, connectors, plugins), as deferred tools
-// that Codex's own tool search loads, one namespace per connection; and a
-// message to the agent's caller. Calls run on Claude's side as Codex asks, with
-// no permission prompt; a tool a deny rule takes from the session is not
-// offered, and a call a deny rule covers is refused. No input schemas are
-// available, so Codex takes the arguments from each tool's description.
+// that Codex's own tool search loads, one namespace per connection. Calls run
+// on Claude's side as Codex asks, with no permission prompt; a tool a deny rule
+// takes from the session is not offered, and a call a deny rule covers is
+// refused. No input schemas are available, so Codex takes the arguments from
+// each tool's description.
 
-/** The tool, and the row name, of a message to the caller. */
+/** The row name of a message to the agent's caller, which Codex sends with a tool of its own while it works. */
 export const MESSAGE = 'message_parent'
 /** A workflow result uses the same schema as the engine's StructuredOutput tool. */
 export const RESULT = 'workflow_result'
 /** The prompt of a Codex turn that ended without submitting the workflow result. */
 export const REMIND = `You ended your turn without submitting the workflow result. Call ${RESULT} now with the result, in its schema; if it is refused, correct it and submit again.`
-
-const MESSAGE_TOOL = {
-  type: 'function',
-  name: MESSAGE,
-  description:
-    'Send a short message to the agent that delegated this task, while you keep working. It does not wait: a reply, if one comes, arrives later as a new user message. For something that agent must know now, or a question you cannot settle yourself.',
-  inputSchema: {
-    type: 'object',
-    properties: { message: { type: 'string' } },
-    required: ['message'],
-  },
-}
 
 /** Each session tool's namespace: this, then the name of its connection. */
 const NAMESPACE = 'claude_'
@@ -74,7 +62,7 @@ export function claudeName(namespace: string | null | undefined, tool: string): 
   return namespace?.startsWith(NAMESPACE) === true ? `mcp__${namespace.slice(NAMESPACE.length)}__${tool}` : tool
 }
 
-/** All the tools a new thread is given: the message, the workflow result where there is a schema, the session's. */
+/** All the tools a new thread is given: the workflow result where there is a schema, and the session's. */
 export function toolsFor(schema: Record<string, unknown> | undefined, tools: readonly ToolInfo[]): Record<string, unknown>[] {
   const result = {
     type: 'function',
@@ -82,7 +70,7 @@ export function toolsFor(schema: Record<string, unknown> | undefined, tools: rea
     description: 'Submit the completed workflow result using this exact schema. This ends the delegated task when accepted. If validation fails, correct the arguments and submit again.',
     inputSchema: schema,
   }
-  return [MESSAGE_TOOL, ...(schema === undefined ? [] : [result]), ...sessionTools(tools)]
+  return [...(schema === undefined ? [] : [result]), ...sessionTools(tools)]
 }
 
 /** Developer instructions for a new thread: its place in the Claude session. */

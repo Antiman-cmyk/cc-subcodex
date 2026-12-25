@@ -38,7 +38,6 @@ const READ_STDIN = encoded(
 // Functions the scripts share.
 const COMMON = String.raw`
 function Full($path) { [IO.Path]::GetFullPath($path) }
-function IsLink($entry) { $null -ne $entry.LinkTarget }
 # Writes text to stdout as UTF-8.
 function Say($text) {
   $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
@@ -46,31 +45,12 @@ function Say($text) {
   $out.Write($bytes, 0, $bytes.Length)
   $out.Flush()
 }
-# Every entry under a folder; linked folders are listed, not walked into.
-function Walk($dir) {
-  $todo = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
-  if ([IO.Directory]::Exists($dir)) { $todo.Push([IO.DirectoryInfo]::new($dir)) }
-  while ($todo.Count -gt 0) {
-    $at = $todo.Pop()
-    try { $entries = $at.GetFileSystemInfos() } catch { continue }
-    foreach ($entry in $entries) {
-      if (($entry -is [IO.DirectoryInfo]) -and -not (IsLink $entry)) { $todo.Push($entry) }
-      $entry
-    }
-  }
-}
 # Whether a pid file is held open: its server is at work.
 function IsHeld($path) {
   try { [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None).Dispose(); $false }
   catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $false }
   catch [IO.IOException] { $true }
   catch { $false }
-}
-# The session files in the mod's Codex home.
-function Sessions($modHome) {
-  foreach ($dir in "$modHome\sessions", "$modHome\archived_sessions") {
-    Walk $dir | Where-Object { -not (IsLink $_) -and ($_ -is [IO.FileInfo]) -and $_.Name -like 'rollout-*.jsonl*' }
-  }
 }
 `
 
@@ -128,64 +108,10 @@ $pidFile.Dispose()
 exit $server.ExitCode
 `
 
-// `/subcodex`. $a: the mod's folder; `PRUNE` also an age in days.
-
-/** Counts what is kept, one `name=value` per line; `servers` counts those at work. */
-const LOOK = String.raw`
-function Human([double]$size) {
-  $units = 'B', 'K', 'M', 'G', 'T', 'P'; $at = 0
-  while ($size -ge 1024 -and $at -lt 5) { $size /= 1024; $at++ }
-  if ($at -eq 0) { return "$([int]$size)B" }
-  if ($size -lt 10) { return ([Math]::Ceiling($size * 10) / 10).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + $units[$at] }
-  "$([Math]::Ceiling($size))$($units[$at])"
-}
-$data = Full $a[0]; $modHome = "$data\codex-home"
-$isKept = [IO.Directory]::Exists($data)
-$sessions = 0; $size = 0; $records = 0
-$names = [Collections.Generic.List[string]]::new()
-foreach ($entry in @(Walk $data)) {
-  if (($entry -is [IO.DirectoryInfo]) -or (IsLink $entry)) { continue }
-  $size += $entry.Length
-  $path = $entry.FullName
-  $isSession = $path.StartsWith("$modHome\sessions\", [StringComparison]::OrdinalIgnoreCase) -or $path.StartsWith("$modHome\archived_sessions\", [StringComparison]::OrdinalIgnoreCase)
-  if ($isSession -and $entry.Name -like 'rollout-*.jsonl*') { $sessions++; $names.Add($entry.Name.Substring(8)) }
-  elseif ($path.StartsWith("$data\agents\", [StringComparison]::OrdinalIgnoreCase) -and $entry.Name -like '*.json') { $records++ }
-}
-$sorted = $names.ToArray(); [Array]::Sort($sorted, [StringComparer]::Ordinal)
-$lines = [Collections.Generic.List[string]]::new()
-if ($isKept) { $lines.Add('kept=yes') }
-$lines.Add("sessions=$sessions")
-$lines.Add('oldest=' + $(if ($sorted.Count -gt 0) { $sorted[0].Substring(0, [Math]::Min(10, $sorted[0].Length)) } else { '' }))
-$lines.Add('size=' + $(if ($isKept) { Human $size } else { '' }))
-$state = @(Get-ChildItem -LiteralPath $modHome -Filter '*.sqlite*' -File -Force -ErrorAction SilentlyContinue)
-if (@($state | Where-Object { $_.Extension -eq '.sqlite' }).Count -gt 0) {
-  $lines.Add("state=$(Human (($state | Measure-Object Length -Sum).Sum))")
-}
-$lines.Add("records=$records")
-$servers = 0
-foreach ($file in @(Get-ChildItem -LiteralPath "$data\run" -Filter '*.pid' -File -ErrorAction SilentlyContinue)) {
-  if (IsHeld $file.FullName) { $servers++ }
-}
-$lines.Add("servers=$servers")
-Say (($lines -join [char]10) + [char]10)
-`
-
-/**
- * Removes session files older than the age in days; prints the count, then
- * the session files left, one per line.
- */
-const PRUNE = String.raw`
-$data = Full $a[0]; $modHome = "$data\codex-home"
-$cut = (Get-Date).AddMinutes(-1440 * [int]$a[1])
-$count = 0
-foreach ($file in @(Sessions $modHome)) {
-  if ($file.LastWriteTime -lt $cut) { try { $file.Delete(); $count++ } catch {} }
-}
-Say ("$count" + [char]10)
-$dirs = @(Walk "$modHome\sessions" | Where-Object { ($_ -is [IO.DirectoryInfo]) -and -not (IsLink $_) } | Sort-Object { $_.FullName.Length } -Descending)
-foreach ($dir in $dirs) { try { [IO.Directory]::Delete($dir.FullName) } catch {} }
-Say (@(Sessions $modHome | ForEach-Object { $_.FullName + [char]10 }) -join '')
-exit 0
+/** Prints how many servers run, by the pid files in the run folder ($a) that are held open. */
+const SERVERS = String.raw`
+$held = @(Get-ChildItem -LiteralPath (Full $a[0]) -Filter '*.pid' -File -ErrorAction SilentlyContinue | Where-Object { IsHeld $_.FullName })
+Say $held.Count
 `
 
 /** Removes the mod's folder (only a path ending in `DATA_DIR`); links in it are removed, not followed. */
@@ -234,8 +160,7 @@ const piped = (script: string) => (args: readonly string[]) => ({
 export const WINDOWS: Host = {
   // On stdin up to a NUL, after the shared functions: the rest of its stdin is the server's.
   serve: args => ({ argv: [...PWSH, READ_TO_NUL], stdin: `${headOf(args)}\n${COMMON}${SERVE}\0` }),
-  look: piped(LOOK),
-  prune: piped(PRUNE),
+  servers: piped(SERVERS),
   wipe: piped(WIPE),
   version: piped(VERSION),
   find: piped(FIND),

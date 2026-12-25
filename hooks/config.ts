@@ -17,6 +17,8 @@ export const SYNTHETIC = '<synthetic>'
  * marked as the mod's. The agent's rows report Codex's tokens under it.
  */
 export const codexModel = (model: string | undefined): string => `${model ?? 'codex'}-subcodex`
+/** A model that `codexModel` named: a Codex agent's. */
+export const OWN_MODEL = /-subcodex$/
 /** The service tier of Codex's Fast mode, as its model catalog names it. */
 export const FAST_TIER = 'priority'
 

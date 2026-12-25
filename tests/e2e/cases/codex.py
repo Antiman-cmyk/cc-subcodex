@@ -298,7 +298,7 @@ def persistent_effort(c: Case):
 # The tools Codex 0.179 offers the models of its catalog, by name (a tool with none by its type), in their namespace
 # where it is not `functions`; code mode's `exec` lists more, named alike. A tool not here fails `offered_tools`.
 KNOWN_TOOLS = {
-    'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models', 'message_parent',
+    'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models',
     'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'tool_search', 'web_search',
     'request_user_input_async', 'send_message_to_user_async', 'clock.sleep', 'clock__curr_time',
     'collaboration.followup_task', 'collaboration.interrupt_agent', 'collaboration.list_agents', 'collaboration.send_message',

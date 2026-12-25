@@ -196,7 +196,7 @@ function completedItem(item: Item, { asked }: Pick<Thread, 'asked'>): Ev[] {
     case 'collabAgentToolCall':
       return []
     case 'agentMessage':
-      // A message Codex sent while it works goes to the agent's caller, as message_parent's do.
+      // A message Codex sent while it works goes to the agent's caller.
       if (item.delivery === 'async') return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
       return [{ t: 'text', text: item.text ?? '', ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
     case 'commandExecution': {
