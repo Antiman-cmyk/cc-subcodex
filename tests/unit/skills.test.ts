@@ -7,8 +7,6 @@ import { skillRoots } from '../../hooks/codex-home'
 
 describe("Claude's skill folders", () => {
   const files: Record<string, string> = {
-    '/h/.claude/settings.json': JSON.stringify({ enabledPlugins: { 'a@m': true, 'b@m': false } }),
-    '/w/.claude/settings.local.json': JSON.stringify({ enabledPlugins: { 'a@m': false, 'c@m': true } }),
     '/h/.claude/plugins/installed_plugins.json': JSON.stringify({
       plugins: {
         'a@m': [{ installPath: '/p/a', scope: 'user' }],
@@ -33,10 +31,11 @@ describe("Claude's skill folders", () => {
     },
     env: { get: async () => '/dev/x:/dev/y/' },
     session: { root: async () => '/w' },
+    settings: { read: async () => ({ 'a@m': false, 'b@m': false, 'c@m': true }) },
   } as unknown as EngineInterface
 
   test("the person's, the installed plugins' the settings leave on, and the plugin folders named, where they exist", async () => {
-    // a is turned off by the local settings, b by the person's; d is named nowhere, so it stays on.
+    // The settings turn a and b off; d is named nowhere, so it stays on.
     expect(await skillRoots($, '/h')).toContain('/p/d/skills')
     expect(await skillRoots($, '/h')).not.toContain('/p/a/skills')
     expect(await skillRoots($, '/h')).not.toContain('/p/b/skills')

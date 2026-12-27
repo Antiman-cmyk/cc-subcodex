@@ -7,19 +7,15 @@ import { trace } from './log'
 /** A protocol endpoint owned by this mod; never a remotely served model. */
 export const LOCAL_MODEL = 'subcodex-local'
 export const NO_REPORT = 'Codex ended this turn without a closing message.'
-export const NO_RESULT = 'Codex ended without submitting a workflow result.'
 
 export type MockRequest =
-  | { kind: 'prepare' }
+  | { kind: 'checkpoint' }
   | { kind: 'say'; text: string; model: string }
-  | { kind: 'call'; name: 'SubagentHandback' | 'SendMessage' | 'StructuredOutput'; input: Record<string, unknown> }
+  | { kind: 'call'; name: 'SubagentHandback' | 'SendMessage'; input: Record<string, unknown> }
   | { kind: 'error'; message: string }
 
-/**
- * Whether the engine gives this mod its model requests, the only way to answer
- * one locally: true once one came, false once a local answer was not taken.
- */
-export const channel: { isOpen: boolean | undefined } = { isOpen: undefined }
+/** Whether the engine gives this mod its agents' model requests, the only way to answer one locally: false once a local answer was not taken. */
+export const channel = { isOpen: true }
 
 /** One request per agent, held only while its native step is being consumed. */
 export const mockRequests = new Map<string, MockRequest>()
@@ -27,18 +23,14 @@ export const mockRequests = new Map<string, MockRequest>()
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** The header in which the engine names the agent a request is for. */
+const AGENT_HEADER = 'x-claude-code-agent-id'
+
 const requestAgentId = (headers: Record<string, string> | undefined): string | undefined =>
-  Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === 'x-claude-code-agent-id')?.[1]
+  Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === AGENT_HEADER)?.[1]
 
-/** The native workflow tool's schema, as actually supplied by the engine. */
-export function outputSchema(body: Record<string, unknown>): Record<string, unknown> | undefined {
-  const tool = Array.isArray(body.tools)
-    ? body.tools.find(one => object(one) && one.name === 'StructuredOutput')
-    : undefined
-  return object(tool) && object(tool.input_schema) ? tool.input_schema : undefined
-}
-
-let sequence = 0
+/** Numbers the local answers, each copy of the mod above the one it replaced. */
+let sequence = Date.now()
 
 /** A local Messages API response, with zero usage and explicitly synthetic authorship. */
 export function mockResponse(request: MockRequest, stream: boolean, id: string): HttpResponse {
@@ -84,26 +76,21 @@ export function mockResponse(request: MockRequest, stream: boolean, id: string):
 }
 
 export function registerModelMock(on: Parameters<Register>[0]): void {
-  on('http.fetch', async ($, e, next) => {
+  on('http.fetch', { init: { headers: { [AGENT_HEADER]: /./ } } }, async ($, e, next) => {
     if (next.origin.plugin !== 'engine') return next(e)
-    channel.isOpen ??= true
     const id = requestAgentId(e.init?.headers)
     const agent = id === undefined ? undefined : agents.get(id)
+    // Another agent's request is passed on unread.
+    if (agent === undefined && !String(e.init?.body).includes(LOCAL_MODEL)) return next(e)
     let body: unknown
     try { body = typeof e.init?.body === 'string' ? JSON.parse(e.init.body) : undefined } catch { /* Checked below. */ }
     const local = object(body) && body.model === LOCAL_MODEL ? body : undefined
-    if (agent === undefined && local === undefined) return next(e)
-    const request = id === undefined ? undefined : mockRequests.get(id)
-    if (agent === undefined || request === undefined || local === undefined) {
-      return { deny: 'subcodex: no pending local protocol request; a Claude request will not be sent.' }
-    }
-    if (agent.mode === 'auto' && request.kind === 'call' &&
+    if (local === undefined) return agent === undefined ? next(e) : { deny: 'subcodex: a Claude request of a Codex agent will not be sent.' }
+    // One not pending was made by the copy of the mod that this one replaced: its step ends in a checkpoint row, and this copy writes the next.
+    const request: MockRequest = mockRequests.get(String(id)) ?? { kind: 'checkpoint' }
+    if (agent?.mode === 'auto' && request.kind === 'call' &&
         (!Array.isArray(local.safeguards) || !local.safeguards.some(one => object(one) && one.type === 'dangerous_tool_use'))) {
       return { deny: 'subcodex: this engine did not request the auto-mode protocol; local delivery is unsupported.' }
-    }
-    if (request.kind === 'prepare') {
-      agent.outputSchema = outputSchema(local)
-      agent.isPrepared = true
     }
     trace($, `local protocol: ${request.kind === 'call' ? request.name : request.kind} for ${id}; no Claude request`)
     return { value: mockResponse(request, local.stream === true, `${CALL_PREFIX}${++sequence}_${id}`) }

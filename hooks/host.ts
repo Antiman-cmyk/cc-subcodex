@@ -8,7 +8,7 @@ import { WINDOWS } from './windows'
 // Linux) or of windows.ts (Windows), taking the same arguments.
 
 /** The mod's host operations. */
-export type Op = 'serve' | 'look' | 'prune' | 'wipe' | 'version' | 'find'
+export type Op = 'serve' | 'servers' | 'wipe' | 'version' | 'find'
 
 /** An operation's command: its argument vector, and the text written to its stdin where it takes some. */
 export type HostCommand = { argv: string[]; stdin?: string }

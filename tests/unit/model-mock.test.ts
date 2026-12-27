@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Register } from 'claude-code'
 
-import { toolsFor, RESULT } from '../../hooks/bridge'
 import { agents, newAgent } from '../../hooks/agents'
-import { LOCAL_MODEL, channel, mockRequests, mockResponse, outputSchema, registerModelMock } from '../../hooks/model-mock'
+import { CHECKPOINT, OWN_CALL } from '../../hooks/config'
+import { LOCAL_MODEL, mockRequests, mockResponse, registerModelMock } from '../../hooks/model-mock'
 
 describe('local model response mock', () => {
   test('JSON and SSE preserve the exact tool input and bind the acknowledgement to its ID', () => {
@@ -27,14 +27,6 @@ describe('local model response mock', () => {
     expect([wire[0].message.usage, wire[4].usage].flatMap(usage => Object.values(usage)).every(value => value === 0)).toBe(true)
   })
 
-  test('a workflow result is submitted through a Codex tool that has the native schema', () => {
-    const schema = { type: 'object', properties: { values: { type: 'array', items: { type: 'integer' } } } }
-    expect(outputSchema({ tools: [{ name: 'StructuredOutput', input_schema: schema }] })).toEqual(schema)
-    expect(outputSchema({ tools: [{ name: 'Other', input_schema: schema }] })).toBe(undefined)
-    expect(toolsFor(schema, []).find(tool => tool.name === RESULT)?.inputSchema).toEqual(schema)
-    expect(toolsFor(undefined, []).some(tool => tool.name === RESULT)).toBe(false)
-  })
-
   test('an error request is a response the engine does not retry', () => {
     const response = mockResponse({ kind: 'error', message: 'no result' }, true, 'bad')
     expect(response.status).toBe(400)
@@ -42,10 +34,10 @@ describe('local model response mock', () => {
     expect(response.text).toContain('no result')
   })
 
-  test('HTTP interception is per agent, preserves unrelated requests, and refuses missing protocol state', async () => {
+  test('HTTP interception is per agent, preserves unrelated requests, and answers one of an earlier copy of the mod', async () => {
     let handler: (...args: any[]) => Promise<any> = async () => undefined
     let catcher: (...args: any[]) => any = () => undefined
-    registerModelMock(((_event: string, callback: typeof handler) => {
+    registerModelMock(((_event: string, _only: unknown, callback: typeof handler) => {
       handler = callback
       return { catch: (callback: typeof catcher) => { catcher = callback } }
     }) as unknown as Parameters<Register>[0])
@@ -62,16 +54,18 @@ describe('local model response mock', () => {
       headers: { 'X-Claude-Code-Agent-Id': id }, body: JSON.stringify({ model, safeguards: safeguards ? [{ type: 'dangerous_tool_use' }] : [] }),
     } })
     try {
-      channel.isOpen = undefined
       const a = await handler($, event('mock-test-a'), next)
-      expect(channel.isOpen).toBe(true)
       const b = await handler($, event('mock-test-b'), next)
       expect(JSON.parse(a.value.text).content[0].input.message).toBe('first')
       expect(JSON.parse(b.value.text).content[0].input.message).toBe('second')
       expect((await handler($, event('mock-test-a', false), next)).deny).toContain('unsupported')
       mockRequests.delete('mock-test-a')
-      expect((await handler($, event('mock-test-a'), next)).deny).toContain('no pending')
-      expect((await handler($, event('unknown'), next)).deny).toContain('no pending')
+      // One that this copy of the mod did not ask for: its step ends in a checkpoint row.
+      for (const id of ['mock-test-a', 'unknown']) {
+        const [row] = JSON.parse((await handler($, event(id), next)).value.text).content
+        expect([row.type, row.name, OWN_CALL.test(row.id)]).toEqual(['tool_use', CHECKPOINT, true])
+      }
+      expect((await handler($, event('mock-test-a', true, 'claude-other'), next)).deny).toContain('will not be sent')
       expect(network).toBe(0)
       await handler($, event('foreign', true, 'some-real-model'), next)
       expect(network).toBe(1)

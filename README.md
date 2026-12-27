@@ -1,6 +1,6 @@
 # subcodex
 
-A Claude Code mod that adds OpenAI Codex as a native subagent type, `subcodex:codex`. The main agent dispatches it like any other subagent: it appears in the task list, Codex's work shows in the agent's transcript, and it can be sent follow-up messages, steered while it works, stopped, and used in workflows. Codex does the task; its closing message is the agent's result.
+A Claude Code mod that adds OpenAI Codex as a native subagent type, `subcodex:codex`. The main agent dispatches it like any other subagent: it appears in the task list, Codex's work shows in the agent's transcript, and it can be sent follow-up messages, steered while it works, and stopped. Codex does the task; its closing message is the agent's result.
 
 ## Requirements
 
@@ -36,40 +36,46 @@ For the desktop app, set `CLAUDE_CODE_PLUGIN_DIRS` to this directory under `env`
 
 The main agent dispatches the agent with the Agent tool, `subagent_type: "subcodex:codex"`. The agent takes any task a general-purpose agent would, and its description tells Claude to use it only when you ask: name Codex, OpenAI or GPT, or ask for another model's view.
 
-- **Model and effort**: make the first line of the prompt `@codex model=<Codex model id> effort=<level>`, either or both. The levels are low, medium, high, xhigh, max and, on most models, ultra. The line is not passed to Codex.
-- **Persistent**: `effort=persistent` on the `@codex` line, on a model that offers it (gpt-6.3-astra as of Codex 0.179), has Codex work through one large task on its own, for a long time. The agent's description names the models whose entry in Codex's model cache offers it, and tells Claude to agree with you first on the overall goal, what Codex is to deliver and the criteria the delivery must meet, then to give Codex the whole task with all three in the prompt.
-- **Defaults**: without either, the model and effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top. The agent's row among the background tasks shows the model and effort in use; its description, which the main agent reads, is as Claude wrote it.
-- **Fast**: `fast` on the `@codex` line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask, and the agent's row then shows `fast`. Without it, the `service_tier` in `~/.codex/config.toml` applies.
-- **Working directory**: `cwd=<absolute path>` on the `@codex` line, in double quotes where the path has spaces: the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
-- **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread.
-- **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes.
-- **Stopping**: stopping the agent interrupts Codex's current turn. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
+- **Model and effort**: begin the prompt with a Markdown quote of its own, `> @codex <Codex model id> <level>`, both optional, and a blank line after it. The levels are low, medium, high, xhigh, max and, on most models, ultra. The quote is not passed to Codex. With a directory (below):
+
+  ```
+  > @codex gpt-6.2-sol low
+  > ~/projects/shop
+
+  Fix the total of the cart.
+  ```
+
+  A first line `@codex model=<id> effort=<level> cwd=<path>`, a path with spaces in double quotes, is read too.
+- **Persistent**: the level `persistent`, on a model that offers it (gpt-6.3-astra as of Codex 0.179), has Codex work through one large task on its own, for a long time. The agent's description names the models whose entry in Codex's model cache offers it, and tells Claude to agree with you first on the overall goal, what Codex is to deliver and the criteria the delivery must meet, then to give Codex the whole task with all three in the prompt.
+- **Defaults**: what the quote does not name is the model or effort in `~/.codex/config.toml`: its active profile's (`profile`), else those at its top.
+- **Fast**: `fast` on the quote's first line runs Codex in its Fast mode (service tier `priority`), Codex's own sub-agents too: faster, and for most models it uses more of your usage limits. The agent's description tells Claude to add it only when you ask. Without it, the `service_tier` in `~/.codex/config.toml` applies.
+- **Working directory**: a path on the quote's second line, in full or from the home folder (`~`): the task's project directory, such as a git worktree, when it is not the session's. Codex works there instead: its commands run there, and its sandbox lets it write there and not in the session's directory. A path that is not a directory refuses the call.
+- **Follow-ups**: send the agent a message after it finishes; Codex continues in the same thread. Codex gets each message in the words Claude Code gives any agent, which say who sent it.
+- **Steering**: a message sent while the agent runs, by its caller or by you, goes into Codex's current turn; Codex takes it in when its current tool call returns (for a command, when the command ends or Codex stops waiting on it). One that Codex does not take in before its turn ends starts another Codex turn before the agent finishes. A message to one of Codex's own sub-agents goes to Codex, which alone can pass it on.
+- **Stopping**: stopping the agent interrupts Codex's current turn; stopping one of Codex's own sub-agents, that sub-agent alone. A later message continues the same thread; messages Codex had not yet taken in are kept in the agent's record, across a restart too, and given to it with the new one.
 - **Questions**: when Codex needs a decision from its caller, it asks in a message while it works, or ends its turn with the question; answer with a message to the agent.
-- **Workflows**: `agent(prompt, { agentType: 'subcodex:codex' })`, with `schema` supported.
 
 ## How it works
 
 The agent's loop is run by Claude Code, so the task list, background runs, transcripts and notifications behave as for any subagent. While Codex works, the mod answers each step of the agent from Codex's event stream instead of sending a Claude request:
 
 - Codex's text becomes text rows, each shown once the message is said; its commands become Bash rows (on Windows PowerShell rows, where the session has the PowerShell tool), each titled with what the command reads, lists or searches, else with the command itself, and carrying Codex's real output (nothing is run again), with the latest lines of output shown under the row while a command runs; its edits of files in place and its new files become native Edit and Write rows with the diff (the tools are not run); a delete, a move or a failed edit is a row with the diff.
-- A command still running when Codex stops waiting on it and goes on, when Codex calls a session tool, sends a message or submits a workflow result, or after 19 minutes, ends its row with the output so far. Codex keeps it running, and a later row shows how it ended.
+- A command still running when Codex stops waiting on it and goes on, when Codex calls a session tool or sends a message, or after 19 minutes, ends its row with the output so far. Codex keeps it running, and a later row shows how it ended.
 - Codex's other actions each get a line, shown as it comes: web searches and their results, its own MCP tools, plans, viewing or generating images, waiting, context compaction, each run of its hooks that said something or did not complete (how it ended and what the hook said), its service moving a turn to another model or holding a response back for a safety check (and letting it go), warnings (each once per server), and usage limits nearly used up.
-- The work of Codex's own sub-agents is not shown: the Codex agent's transcript says when each starts, by the name Codex gave its task, with its model and effort, and when it finishes or is interrupted, or that it had not finished when Codex's turn ended. Codex manages its sub-agents and takes in their results itself; a call of theirs to a session tool is answered as Codex's own, in the Codex agent's transcript.
-- When a Codex turn ends, the message Codex marks as its final answer is the agent's result. When a `SubagentStop` hook keeps the agent from ending, Codex is given the hook's output, marked as the hook's, in another turn of the same thread, whose closing message is then the result. A workflow result is held back, as a native agent's is, by a `PreToolUse` hook on `StructuredOutput`: Codex is given the hook's reason as that call's answer, and submits again.
+- Each of Codex's own sub-agents is an agent of its own, below the one that started it, under the name Codex gave its task: its transcript shows its words, commands, edits and closing message as a Codex agent's does, while it works, and goes on when Codex gives it more to do. The transcript of the one that started it says when it starts, with its model and effort, and when it finishes or is interrupted. Codex manages its sub-agents and takes in their results itself, so the session is told of none. One still at work when Codex's turn ends stops there, as its own transcript says.
+- Claude's own conversation and its other agents work as without the mod: the engine hands it Codex agents' events, and what it cannot tell apart, the responses and model requests of other agents, the mod passes on unchanged.
+- Agents nest three deep unless the session is set otherwise: beyond that a sub-agent's work is not shown, only when it starts and finishes.
+- When a Codex turn ends, the message Codex marks as its final answer is the agent's result, also where it says more after it. When a `SubagentStop` hook keeps the agent from ending, Codex is given the hook's output, marked as the hook's, in another turn of the same thread, whose closing message is then the result.
 
 ### Native delivery without Claude requests
 
-The engine shows what the mod writes itself only when the agent's step ends, with the next command. So each text row but Codex's closing message is a local Messages API response, which the engine shows at once. In auto mode, so is each `SendMessage`, `SubagentHandback` and workflow result; in other modes the mod writes those calls itself. The engine builds the normal request under the reserved model name `subcodex-local`; the mod's `http.fetch` hook answers it before it reaches the network. The native tool still executes, so delivery, background notifications, follow-ups and explicit deny rules stay with the engine.
+The engine shows what the mod writes itself only when the agent's step ends, with the next command. So each text row but Codex's closing message is a local Messages API response, which the engine shows at once. In auto mode, so is each `SendMessage` and `SubagentHandback` call; in other modes the mod writes a `SendMessage` itself, and there is no hand-back. The engine builds the normal request under the reserved model name `subcodex-local`; the mod's `http.fetch` hook answers it before it reaches the network. The native tool still executes, so delivery, background notifications, follow-ups and explicit deny rules stay with the engine.
 
 The response to a call includes a **simulated classifier acknowledgement** for that exact tool call. No Claude safety review takes place. This prevents the engine from attaching a classifier-unavailable warning to the report or Desktop notification. The report remains Codex's closing message, word for word, without generated hand-off notes. The records of these calls are marked `<synthetic>` with zero usage.
 
 The mechanism is scoped to this mod's own agents and pending protocol calls. Unexpected requests are refused rather than sent to a Claude model. It depends on the engine's protocol, which CI tests with the Claude Code version in `.github/versions.json`; organization guards that restrict `http.fetch` can make it unavailable.
 
-### Workflow schemas
-
-Native Claude workflow agents receive a `StructuredOutput` tool and produce its arguments themselves; they do not require a separate small model to rewrite their answer. This mod follows the same contract: a local preparation step reads that tool's schema, Codex receives it as the `workflow_result` client tool, and its arguments are submitted to the native `StructuredOutput` tool for validation. Validation errors go back to Codex for correction. No Claude model reformats it. A Codex turn that ends without an accepted result is asked once to submit it; if it still has none, the agent ends with an error.
-
-There are **no Claude model calls inside a Codex agent**, including auto-mode messages, end-of-turn delivery and workflow output. The main Claude agent still makes its own normal requests. Engine debug logs may show a request being constructed for `subcodex-local`; the local protocol log records that it was answered without a network call.
+There are **no Claude model calls inside a Codex agent**, including auto-mode messages and end-of-turn delivery. The main Claude agent still makes its own normal requests. Engine debug logs may show a request being constructed for `subcodex-local`; the local protocol log records that it was answered without a network call.
 
 ## Permissions
 
@@ -82,15 +88,15 @@ There are **no Claude model calls inside a Codex agent**, including auto-mode me
 
 - **Skills**: Claude's skill folders: the person's, the session project's, those of plugins installed for the person or for this project that the settings (`enabledPlugins`) do not turn off, and those of plugin folders named in `CLAUDE_CODE_PLUGIN_DIRS`.
 - **Tools**: the MCP servers, connectors and other plugins' tools connected to the Claude session when the agent's thread starts, as deferred tools in one namespace per connection (`claude_<connection>`), which Codex's own tool search finds and loads. Claude's built-in tools, the desktop app's own controls (`mcp__ccd_*`) and this mod's tools are not offered. Calls run on Claude's side as Codex asks, with no permission prompt; a tool a deny rule takes from the session is not offered, and a call that a deny rule covers, such as one on a tool's argument (`mcp__server__tool(field:value*)`), is refused. No input schemas are available, so Codex infers arguments from each tool's description. Results are text, cut at 30,000 characters, and the images a tool returns.
-- **Messages**: `message_parent`, to message the caller while Codex works. A message or a question Codex sends with its own tools while it works (`send_message_to_user_async`, `request_user_input_async`, and `request_user_input` where Codex offers it) goes to the caller the same way, and is not part of the agent's result; Codex goes on without waiting for an answer, and a reply reaches it as a message to the agent.
+- **Messages**: a message or a question Codex sends with its own tools while it works (`send_message_to_user_async`, `request_user_input_async`, and `request_user_input` where Codex offers it) goes to the caller, and is not part of the agent's result; Codex goes on without waiting for an answer, and a reply reaches it as a message to the agent. Codex decides which models have them: as of Codex 0.179 the gpt-6.3 and gpt-6.2 models can do both, the gpt-6.1 and gpt-6 models only ask, and gpt-5.6-luna neither.
 - **Project instructions**: the instruction files Claude Code loaded for the session (`CLAUDE.md`, `CLAUDE.local.md`, rules and their imports, the auto memory index `MEMORY.md`), as additional instructions.
-- **Working directory**: the one the `@codex` line names (`cwd=`), else the agent's own: its worktree when isolated in one. It changes where Codex works and what its sandbox lets it write, not its context: the skills, the project instructions and the project settings that turn plugins on or off are the session's project's, as for Claude's own subagents in a worktree.
+- **Working directory**: the one the `@codex` quote names, else the agent's own: its worktree when isolated in one. It changes where Codex works and what its sandbox lets it write, not its context: the skills, the project instructions and the project settings that turn plugins on or off are the session's project's, as for Claude's own subagents in a worktree.
 
 ## Data, login and usage
 
 - **Session data**: kept in `~/.claude/subcodex/codex-home/`, apart from `~/.codex`. Full sessions are kept there so that follow-ups resume the same thread; they do not appear in the session lists or archives of Codex or the ChatGPT desktop app.
-- **Agent records**: one small file per agent in `~/.claude/subcodex/agents/`, naming the Codex thread it goes on in, its model and effort, the directories the mod added to the thread's workspace roots, and messages Codex has not yet taken in. A later message resumes from it after a reload or in a resumed session. `/subcodex clean` removes the records whose session is gone.
-- **Usage**: a Codex agent runs on the model `<Codex model>-subcodex`, and the rows the mod writes for it report the tokens of Codex's requests, its sub-agents' included, the cached parts as cache reads and writes. Each request is reported once, in order: a row takes those that came in since the rows before, up to 272,000 prompt tokens together (a larger request alone), and the rest wait for the next rows. Before Codex's closing message, checkpoint rows take what is still waiting, and the row of the closing message reports what is left. Claude Code shows them as the agent's tokens and counts no cost for them; usage tools that read Claude Code's transcripts, such as codeburn, list them under that model and price them as the Codex model. A row with nothing to report records zero tokens, and the rows of the local responses (auto mode) are `<synthetic>`. Codex usage counts against your Codex account.
+- **Agent records**: one small file per agent in `~/.claude/subcodex/agents/`, naming the Codex thread it goes on in, the sub-agent of Codex's own it shows if any, its model and effort, the directories the mod added to the thread's workspace roots, and messages Codex has not yet taken in. A later message resumes from it after a reload or in a resumed session. `/subcodex clean` removes the records whose session is gone.
+- **Usage**: a Codex agent runs on the model `<Codex model>-subcodex`, and the rows the mod writes for it report the tokens of Codex's requests, the cached parts as cache reads and writes; those of a sub-agent of Codex's own are on the sub-agent's rows, or on the agent's where the sub-agent is not shown. Each request is reported once, in order: a row takes those that came in since the rows before, up to 272,000 prompt tokens together (a larger request alone), and the rest wait for the next rows. Before Codex's closing message, checkpoint rows take what is still waiting, and the row of the closing message reports what is left. Claude Code shows them as the agent's tokens and counts no cost for them; usage tools that read Claude Code's transcripts, such as codeburn, list them under that model and price them as the Codex model. A row with nothing to report records zero tokens, and the rows of the local responses (auto mode) are `<synthetic>`. Codex usage counts against your Codex account.
 - **Configuration used**: default model and effort, sandbox and network access, approval policy, feature flags, personality, `rules`, hooks (`hooks.json` and those in the config) with the trust you gave them in Codex, and on Windows the sandbox that `codex sandbox setup` set up. `~/.codex/config.toml` is copied at each start, without the parts that add context.
 - **Not used**: the global `AGENTS.md`, Codex's own skills and plugins, MCP servers from the config, memories, sub-agent roles and global instructions; memories and chronicle are disabled and the notify program is not run. A project's own `AGENTS.md` and project skills still apply.
 - **Login**: the access token in `~/.codex/auth.json` is read at each server start and passed to the server in memory, on its standard input. If the token has expired, open Codex once.
@@ -120,23 +126,26 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 
 | Feature | Status |
 |---|---|
-| `model` and `effort` set on the Agent tool or in a workflow script | Not supported; use the prompt's first line |
-| Thinking | Shown live, not kept in the transcript |
+| `model` and `effort` set on the Agent tool | Not supported; use the `@codex` quote |
+| Workflows (`agentType` in a workflow script) | Not supported |
+| Thinking | Not shown |
 | Live command output | The latest lines, under the running row; the output, held to its start and end, when the command ends |
 | Image input | As for native subagents: the task is text; Codex opens image files by path itself |
-| The desktop app's Model field | The agent runs on `<model>-subcodex`, the Codex model so named; the model and effort are also on the agent's row among the background tasks |
+| The model's name on the agent's page in the desktop app | Not shown: the app names Claude's models alone. The agent runs on `<model>-subcodex`, the Codex model so named |
 | User hooks on commands | Not applicable: commands run in Codex's sandbox, and transcript rows mirror them |
 | Codex usage accounting | Not available for native subagents |
 
 ## Known limitations
 
-- If the mod is reloaded during a turn, the turn starts over in the same thread.
+- If the mod is reloaded during a turn, Codex goes on in another turn of the same thread, told that it was cut off. The response it was writing is lost, and its commands and sub-agents then running are stopped.
 - A tool connected to the session after an agent's thread started is not offered to that agent.
-- The tasks Codex passes to its own sub-agents are encrypted; the transcript shows each sub-agent's name, model and effort, not its task.
+- The tasks Codex passes to its own sub-agents are encrypted: a sub-agent's transcript shows its work, not its task.
+- More work that Codex gives an earlier sub-agent once the session has been restarted is shown as a new agent.
 - The tokens of Codex's automatic reviewer are not reported: the server does not say them.
 - Codex's tools that only look something up for Codex show nothing, as its server does not report them: listing models (`list_agent_models`) or its sub-agents (`list_agents`), reading the clock, its tool search, and waiting on a running script (`wait`). In code mode the script Codex runs (`exec`) is not shown; the tools it calls are. Reading an MCP resource (`read_mcp_resource`) shows nothing either; Codex is given no MCP servers to read from.
 - Codex still reads `~/.agents/skills`.
-- Where managed settings define hooks, Claude Code gives a mod's `http.fetch` hook none of its model requests, so the mod cannot answer its agents' requests locally: in auto mode and in workflows, a Codex agent's native steps send its conversation to the API under the model name `subcodex-local`, and the agent does not end with Codex's result. What Codex says is shown with its next command there.
+- Where the settings allow only some models (`availableModels`), Claude Code runs a Codex agent under the name of one of those: its tokens count as that model's, in auto mode its result comes with a warning that it was not reviewed, and one at work when the mod is reloaded goes on as a Claude agent.
+- Where managed settings define hooks, Claude Code gives a mod's `http.fetch` hook none of its model requests, so the mod cannot answer its agents' requests locally: in auto mode, a Codex agent's native steps send its conversation to the API under the model name `subcodex-local`, and the agent does not end with Codex's result. What Codex says is shown with its next command there.
 - Tested on macOS and on Windows 11.
 
 ## Development
@@ -146,7 +155,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 | `hooks/register.ts` | Hook entry point; the answers to command and edit rows; the agent's context compaction without a model |
 | `hooks/steps.ts` | The agent's steps: Codex's events written as rows, with the tokens of Codex's requests, and what follows a Codex turn |
 | `hooks/turn.ts` | A Codex turn: open or resume the thread, start the turn, take the server's messages, pass messages into it |
-| `hooks/threads.ts` | Codex's own sub-agents: the lines about them; server requests and their answers |
+| `hooks/threads.ts` | Codex's own sub-agents: the agents that show them, and the lines about them; server requests and their answers |
 | `hooks/runs.ts` | The events one agent's transcript reads, in order, and what its command rows wait for |
 | `hooks/app-server.ts` | Start app-server, send and receive, log in, stop |
 | `hooks/events.ts` | Maps app-server notifications to events |
@@ -166,7 +175,7 @@ On Windows, in PowerShell 7 (`Directory.Delete` removes the links in the folder 
 | `hooks/windows.ts` | The host operations on Windows: PowerShell 7 scripts |
 | `types/index.d.ts` | The values the mod keeps in the session's state |
 
-The mod registers two tools, both written only by the mod as rows of an agent's transcript and offered to Codex agents alone: `mcp__subcodex__checkpoint` (separates local protocol steps; its rows are not drawn, unless one failed or was cut) and `mcp__subcodex__claude_tool` (Codex using a session tool, sending a message or submitting a workflow result).
+The mod registers two tools, both written only by the mod as rows of an agent's transcript and offered to Codex agents alone: `mcp__subcodex__checkpoint` (separates local protocol steps; its rows are not drawn, unless one failed or was cut) and `mcp__subcodex__claude_tool` (Codex using a session tool or sending a message).
 
 Validate, which also type-checks the code and tests against the Mod API types of the `claude` on `PATH` (`--strict` fails on any warning):
 
@@ -182,7 +191,7 @@ Unit tests (`tests/unit/`, no usage):
 claude plugin test .
 ```
 
-End-to-end tests (`tests/e2e/`, no usage): each case starts a headless session (`claude -p`) with the mod loaded from this checkout, dispatches `subcodex:codex`, and checks the agent's transcript, the debug log, Codex's session files and the results on disk. Codex runs for real (`codex app-server`, with its sandbox); only the two model APIs are scripted, by local stand-ins (`tests/e2e/mocks.py`) that answer each request from the case's script. Each case has a folder and a home of its own (`HOME`, `CLAUDE_CONFIG_DIR`) in a temporary run folder: no request leaves the machine, and nothing of your own Claude Code or Codex is read or written. A run that passes removes its folder. Where `SUBCODEX_TESTS_CODEX_SANDBOX` names a Codex home in which `codex sandbox setup --elevated` has run (Windows without MXC; CI sets it), each case's Codex uses that sandbox.
+End-to-end tests (`tests/e2e/`, no usage): each case starts a headless session (`claude -p`) with the mod loaded from this checkout, dispatches `subcodex:codex`, and checks the agent's transcript, the debug log, Codex's session files and the results on disk. Codex runs for real (`codex app-server`, with its sandbox); only the two model APIs are scripted, by local stand-ins (`tests/e2e/mocks.py`) that answer each request from the case's script. Each case has a folder and a home of its own (`HOME`, `CLAUDE_CONFIG_DIR`) in a temporary run folder: no request leaves the machine, and nothing of your own Claude Code or Codex is read or written. A run that passes removes its folder.
 
 ```bash
 python3 tests/e2e/run.py            # all cases
@@ -190,7 +199,7 @@ python3 tests/e2e/run.py leave      # cases whose name contains the word
 python3 tests/e2e/run.py --keep     # every check shown, run folder kept
 ```
 
-The tests need `claude` and `codex` on `PATH`, and a shell that may reach local ports. On Windows, run them with `python` in place of `python3`, with PowerShell 7 and Developer Mode as for the mod; Codex's commands in the cases are written for PowerShell there. A case's home there is also its `USERPROFILE`; its `LOCALAPPDATA` is yours, and the cache Claude Code writes in it for each case folder (`claude-cli-nodejs\Cache`) is removed when the run ends. Codex takes the home folder from Windows itself: it may read your `~/.agents/skills`, and its MXC sandbox setup keeps empty marker files (`.codex-provisioning-*.guard`) in your `~/.codex`.
+The tests need `claude` and `codex` on `PATH`, and a shell that may reach local ports. On Windows, run them with `python` in place of `python3`, with PowerShell 7 and Developer Mode as for the mod, on a Windows 11 that has MXC; Codex's commands in the cases are written for PowerShell there. A case's home there is also its `USERPROFILE`; its `LOCALAPPDATA` is yours, and the cache Claude Code writes in it for each case folder (`claude-cli-nodejs\Cache`) is removed when the run ends. Codex takes the home folder from Windows itself: it may read your `~/.agents/skills`, and its MXC sandbox setup keeps empty marker files (`.codex-provisioning-*.guard`) in your `~/.codex`.
 
 Live cases (`cases/live.py`) run only when asked for. They run real Codex, on your own ChatGPT login, against your Codex usage limits; the main session stays scripted, so they use no Claude usage. Each case links your `~/.codex/auth.json` into its home (the file alone, never copied), runs `gpt-6-luna` at low effort, and prints the tokens Codex used. They check outcomes, since the model is not scripted: a fix on disk, a deferred session tool found and called, a message shown as it is said, a decision of Codex's reviewer. Without a ChatGPT login they are skipped. Their Codex sessions stay in the run folder, so codeburn does not count them.
 
@@ -203,19 +212,19 @@ python3 tests/e2e/run.py --live     # the live cases only
 | `mocks.py` | The scripted model APIs, and helpers that write Codex's and the main session's steps |
 | `harness.py` | A case's folder and home, a session run against the mocks, and what is read back from it |
 | `host.py` | The host system: the processes running, waiting for one, and stopping a session, on Windows or elsewhere |
-| `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, a turn without a closing message, local hand-backs, follow-ups, a `SubagentStop` hook that keeps the agent from ending, a `PreToolUse` hook that refuses a workflow result, a workflow result Codex is asked for again, Codex's own sub-agents (two at once, outlived, auto mode), long runs, workflows, background agents |
-| `cases/codex.py` | A fix and the tokens it reports, what Codex says shown at once, action lines, context given to Codex (the session's, also to an agent working in a worktree or the `@codex` line's `cwd`), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check, Fast mode from the `@codex` line (a sub-agent's requests too), persistent effort, the tools Codex offers each model of its catalog against those the mod was checked with |
-| `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the `@codex` line's `cwd` |
-| `cases/messages.py` | Messages between Codex and its caller, each way |
-| `cases/lifecycle.py` | Resume, stop, kill, continue after either, worktree, parallel agents, parallel agents in a workflow, a login Codex refuses |
-| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, one while a command runs, a picture, large pictures, a deny rule, one on an argument |
+| `cases/engine.py` | The mod's own tools kept from the main session, verbatim results, a turn without a closing message, local hand-backs, follow-ups, a `SubagentStop` hook that keeps the agent from ending, Codex's own sub-agents (side by side, beside Codex, outlived, given more to do, too deep, with a `SubagentStop` hook), long runs, background agents |
+| `cases/codex.py` | A fix and the tokens it reports, what Codex says shown at once, action lines, context given to Codex (the session's, also to an agent working in a worktree or the directory the `@codex` quote names), the person's Codex hooks and one that blocks a command, web search, a response held back for a safety check, Fast mode from the `@codex` quote (a sub-agent's requests too), persistent effort, the tools Codex offers each model of its catalog against those the mod was checked with |
+| `cases/leave.py` | Requests outside the sandbox, a sub-agent's too: Codex's reviewer. Writes with no request: in the session's added directories (none once a new process lacks one) and in the directory the `@codex` quote names |
+| `cases/messages.py` | Messages between Codex and its caller, each way, one that comes as Codex ends, and to a sub-agent of Codex's own |
+| `cases/lifecycle.py` | Resume, stop (sub-agents of Codex's own too), kill, continue after either, the mod reloaded while Codex's model thinks, while Codex waits and as the agent starts, worktree, parallel agents, a login Codex refuses |
+| `cases/bridge.py` | Codex calling session tools (the test tools of the `tests/e2e/fixture/` plugin): a result, one a sub-agent asked for, one while a command runs, a picture, large pictures, a deny rule, one on an argument |
 | `cases/upkeep.py` | `/subcodex` and its cleaning, pid files of servers no longer running, agent records |
 | `cases/live.py` | Real Codex, with `--live` only: a fix, tool search for a session tool, what Codex says along the way, Codex's reviewer |
 
 ### Following new releases
 
-- `.github/versions.json` holds the Claude Code and Codex versions the code is tested against. `.github/actions/install` installs them with each CLI's own installer (`claude.ai/install.sh` or `install.ps1`, and `chatgpt.com/codex/install.sh` or `install.ps1`) and, on Windows, where the runner has no MXC, sets up Codex's own sandbox (`codex sandbox setup --elevated`) for the tests. The `CI` workflow, started by hand or through the API (`workflow_dispatch`), runs with them strict validation (which type-checks the mod against the Mod API types of the installed Claude Code), the unit tests and the offline end-to-end tests on macOS and Windows. When the end-to-end tests fail, it uploads their run folder as the artifact `e2e-macOS` or `e2e-Windows`.
-- The `Remote` workflow, started by hand or through the API with a system (`os`) and a channel name, is a shell on a macOS or Windows runner. It installs the versions in `.github/versions.json` as CI does; then `.github/remote.sh serve` runs, in the runner's checkout, each command pushed to the branch `remote/<channel>/in`, and pushes its output and exit code to `remote/<channel>/out`. `remote.sh wait`, `run` and `close` are the other end. Commands get no credentials. The job ends on `close` or after 20 minutes without a command, and deletes both branches.
+- `.github/versions.json` holds the Claude Code and Codex versions the code is tested against. `.github/actions/install` installs them with each CLI's own installer (`claude.ai/install.sh` or `install.ps1`, and `chatgpt.com/codex/install.sh` or `install.ps1`). The `CI` workflow, started by hand or through the API (`workflow_dispatch`), runs with them strict validation (which type-checks the mod against the Mod API types of the installed Claude Code), the unit tests and the offline end-to-end tests on macOS and Windows 11. When the end-to-end tests fail, it uploads their run folder as the artifact `e2e-macOS` or `e2e-Windows`.
+- The `Remote` workflow, started by hand or through the API with a system (`os`) and a channel name, is a shell on a macOS or Windows 11 runner. It installs the versions in `.github/versions.json` as CI does; then `.github/remote.sh serve` runs, in the runner's checkout, each command pushed to the branch `remote/<channel>/in`, and pushes its output and exit code to `remote/<channel>/out`. `remote.sh wait`, `run` and `close` are the other end. Commands get no credentials. The job ends on `close` or after 20 minutes without a command, and deletes both branches.
 - A Claude Code cloud scheduled task (claude.ai/code/routines) runs each day on Opus. When the Claude Code that the current Claude Desktop release bundles, or the newest Codex on npm, is newer than the version in `main`'s `.github/versions.json`, it works on the branch `upstream`: it sets the new versions there and writes what the versions on `main` and the new ones each give the mod, the Mod API skill and Codex's app-server protocol (`python3 tests/upstream.py DIR`), and the diff between them. It fixes what fails and uses what the new versions make possible.
 - `.github/upstream-checks.md` lists what each run checks first. When the new versions allow an item, the run does it and removes it from the list.
 - To work on macOS or Windows it starts the `Remote` workflow. After each push to the branch it runs CI there (`gh workflow run ci.yml --ref upstream`) and reads the result. When the branch changes the mod's code, it raises the version in `.claude-plugin/plugin.json`; otherwise the version stays. When CI passes on the branch's latest commit, it pushes the branch to `main` as a fast-forward.

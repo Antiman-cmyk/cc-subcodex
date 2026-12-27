@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, answer, metadata, note, patch, pause, run, run_for, search, sh, touch, use, wait_on
+from ..mocks import LINES, agent_id, answer, call, metadata, note, patch, pause, run, run_for, say, search, sh, touch, use, wait_on
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -96,7 +96,7 @@ def context_elsewhere(c: Case):
     open(f'{elsewhere}/CLAUDE.md', 'w').write('The project codeword is ELSE-OWL-3.\n')
     open(f'{elsewhere}/.claude/skills/else-only/SKILL.md', 'w').write('---\nname: else-only\ndescription: A test skill.\n---\nWrite OWL.\n')
     s = claude(c, [codex_task('Say what you were given.', isolation='worktree'),
-                   codex_task('Say what you were given.', head=f'@codex model={CODEX} cwd="{elsewhere}"')],
+                   codex_task('Say what you were given.', head=f'> @codex {CODEX}\n> {elsewhere}')],
                [answer('Noted.'), answer('Noted.')])
     asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
              if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
@@ -104,7 +104,7 @@ def context_elsewhere(c: Case):
     named = json.dumps(os.path.normpath(elsewhere))[1:-1]
     asked.sort(key=lambda text: named in text)
     c.check(asked and re.search(r'worktrees[\\/]+agent-', asked[0]), 'the first worked in its worktree')
-    c.check(len(asked) > 1 and named in asked[1], "the second in the @codex line's cwd")
+    c.check(len(asked) > 1 and named in asked[1], "the second in the directory the @codex quote names")
     for at, text in enumerate(asked):
         c.check('TREE-OWL-2' in text and 'HEAD-OWL-1' not in text and 'ELSE-OWL-3' not in text,
                 f"agent {at + 1}: the instruction files are the session's, as loaded in its project")
@@ -226,8 +226,8 @@ def outputs_default(c: Case):
     said = s.said()
     c.check('[Codex looked at the image' in said and 'red.png' in said, 'looking at an image is a line')
     c.check('[Codex waited' in said, 'waiting is a line')
-    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, "a sub-agent's start and end are lines")
-    c.check(not any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), "the sub-agent's own command is not shown")
+    c.check('[Codex started sub-agent counter (' in said, "a sub-agent's start is a line")
+    c.check(not any(LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW)), "the sub-agent's own command is not among Codex's rows")
     c.check(s.report() == 'red, 3', f"the result is the final answer alone, not what Codex said along the way, nor the mod's lines ({s.report()!r})")
 
 
@@ -264,7 +264,7 @@ def fast_default(c: Case):
               [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
               answer('Counted.')]
     sub = [[run(LINES)], answer('notes.txt has 3 lines.')]
-    s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.', head=f'@codex model={CODEX} fast')],
+    s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.', head=f'> @codex {CODEX} fast')],
                {'with a sub-agent': parent, 'Count the lines of notes.txt.': sub})
     c.check(s.report() == 'Counted.', f"the result is Codex's own closing message (got {s.report()!r})")
     requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')]
@@ -283,11 +283,11 @@ def persistent_effort(c: Case):
                           {'slug': CODEX, 'visibility': 'list', 'supported_reasoning_levels': levels('low', 'ultra')},
                           {'slug': 'gpt-hidden', 'visibility': 'hide', 'supported_reasoning_levels': levels('low', 'persistent')}]},
               open(f'{c.home}/.codex/models_cache.json', 'w'))
-    s = claude(c, [codex_task('Report that you are done.', head=f'@codex model={CODEX} effort=persistent')], [answer('Done.')])
+    s = claude(c, [codex_task('Report that you are done.', head=f'> @codex {CODEX} persistent')], [answer('Done.')])
     # The agent types are listed in the main session's first request, one line each.
     listed = re.search(r'- subcodex:codex: (.*?)\\n', json.dumps(s.mocks.asked('anthropic')[0]['body']))
     told = listed.group(1) if listed else ''
-    c.check('`effort=persistent`, on gpt-long,' in told and 'gpt-hidden' not in told,
+    c.check('The level `persistent`, on gpt-long,' in told and 'gpt-hidden' not in told,
             "the agent's description names persistent effort on the listed models that offer it")
     c.check('the overall goal, what Codex is to deliver, and the criteria' in told,
             "it tells Claude to agree on the goal, the delivery and its criteria before such a task")
@@ -298,7 +298,7 @@ def persistent_effort(c: Case):
 # The tools Codex 0.179 offers the models of its catalog, by name (a tool with none by its type), in their namespace
 # where it is not `functions`; code mode's `exec` lists more, named alike. A tool not here fails `offered_tools`.
 KNOWN_TOOLS = {
-    'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models', 'message_parent',
+    'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models',
     'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'tool_search', 'web_search',
     'request_user_input_async', 'send_message_to_user_async', 'clock.sleep', 'clock__curr_time',
     'collaboration.followup_task', 'collaboration.interrupt_agent', 'collaboration.list_agents', 'collaboration.send_message',
@@ -340,14 +340,37 @@ def said_at_once(c: Case):
 
 
 @case
+def said_last(c: Case):
+    c.plain()
+    # The agent's result is Codex's closing message, though it says something after it; what it said last where it gives none.
+    s = claude(c, [codex_task('Go.'), say('Waiting.'), lambda body: call('SendMessage', to=agent_id(body), message='Once more.', summary='More'), say('Waiting.')],
+               [[answer('All done.'), note('One more thing.')], note('Only this.')])
+    c.check(s.notified() == ['All done.', 'Only this.'], f'each result is the message that counts ({s.notified()})')
+    c.check(s.said() == 'All done.\nOne more thing.\nOnly this.', f'each message is on the page once ({s.said()!r})')
+
+
+@case
+def said_last_foreground(c: Case):
+    c.plain()
+    # The same where the session waits for the agent.
+    s = claude(c, [codex_task('Go.', run_in_background=False)], [[answer('All done.'), note('One more thing.')]])
+    result = s.main[0]['text']
+    c.check('All done.' in result and 'One more thing.' not in result, f'the call that waited has the closing message ({result[-300:]!r})')
+
+
+@case
 def offered_tools(c: Case):
     c.plain()
     # Every model Codex's own catalog lists, one agent each.
     os.makedirs(f'{c.home}/.codex', exist_ok=True)
     listed = subprocess.run([shutil.which('codex') or 'codex', 'debug', 'models', '--bundled'], capture_output=True, text=True,
                             env={**os.environ, 'CODEX_HOME': f'{c.home}/.codex'})
-    models = [one['slug'] for one in json.loads(listed.stdout or '{}').get('models', []) if one.get('visibility') == 'list']
+    catalog = [one for one in json.loads(listed.stdout or '{}').get('models', []) if one.get('visibility') == 'list']
+    models = [one['slug'] for one in catalog]
     c.check(models, f"Codex's catalog lists models ({listed.stderr.strip()[-300:]})")
+    known = re.findall(r"'(\w+)'", re.search(r'LEVELS = \[(.*?)\]', open(os.path.join(MOD, 'hooks', 'config.ts'), encoding='utf-8').read())[1])
+    levels = {level['effort'] for one in catalog for level in one.get('supported_reasoning_levels', [])}
+    c.check(levels and levels <= set(known), f'the mod knows each level of effort in it ({sorted(levels - set(known))} not: they would be read as models)')
     s = claude(c, [codex_task('Report that you are done.', model=model) for model in models])
     by_model = {}
     for request in s.mocks.asked('openai'):

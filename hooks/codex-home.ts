@@ -98,7 +98,7 @@ function statementsOf(toml: string): Statement[] {
   /** What ends a value that spans lines: closing quotes, or bracket depth. */
   let closing: string | undefined
   let depth = 0
-  for (const line of toml.split('\n')) {
+  for (const line of toml.split(/\r?\n/)) {
     if (closing !== undefined || depth > 0) {
       all[all.length - 1]?.lines.push(line)
       if (closing === undefined) depth += depthOf(line)
@@ -262,20 +262,10 @@ export function sandboxChoice($: EngineInterface, config: string): string[] {
 /**
  * The main session's project directory, where its project skills, settings
  * and instruction files are: a Codex agent's own directory (its worktree, the
- * `@codex` line's `cwd`) changes where Codex works, not these.
+ * `@codex` quote's directory) changes where Codex works, not these.
  */
 async function projectOf($: EngineInterface): Promise<string> {
   return $.session.root().catch(() => $.session.cwd())
-}
-
-/** Which plugins the settings turn on or off (`enabledPlugins`): the person's, then the project's, then the local ones. */
-async function pluginSwitches($: EngineInterface, home: string, project: string): Promise<Record<string, boolean>> {
-  const switches: Record<string, boolean> = {}
-  for (const path of [`${home}/.claude/settings.json`, `${project}/.claude/settings.json`, `${project}/.claude/settings.local.json`]) {
-    const settings = await jsonOf<{ enabledPlugins?: Record<string, unknown> }>($, path)
-    for (const [name, isOn] of Object.entries(settings?.enabledPlugins ?? {})) switches[name] = isOn !== false
-  }
-  return switches
 }
 
 /**
@@ -287,7 +277,7 @@ async function pluginSwitches($: EngineInterface, home: string, project: string)
 export async function skillRoots($: EngineInterface, home: string): Promise<string[]> {
   const project = await projectOf($)
   const roots = [`${home}/.claude/skills`, `${project}/.claude/skills`]
-  const switches = await pluginSwitches($, home, project)
+  const switches = ((await $.settings.read({ key: 'enabledPlugins' }).catch(() => undefined)) ?? {}) as Record<string, unknown>
   try {
     const installed = JSON.parse(
       await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`),

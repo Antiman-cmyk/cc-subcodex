@@ -128,6 +128,13 @@ describe('the copy of the Codex config', () => {
     expect(gone).toBe('[features]\nplugins = true')
   })
 
+  test('lines may end as Windows ends them', () => {
+    const windows = CONFIG.replaceAll('\n', '\r\n')
+    expect(ownConfig(windows)).toBe(ownConfig(CONFIG))
+    expect(defaultsOf(windows)).toEqual(defaultsOf(CONFIG))
+    expect(defaultsOf(windows).defaults.model).toBe('gpt-x')
+  })
+
   test('an empty or missing config is an empty copy', () => {
     expect(ownConfig('')).toBe('')
   })

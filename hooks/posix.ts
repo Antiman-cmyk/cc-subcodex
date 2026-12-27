@@ -42,38 +42,13 @@ code=$?
 rm -f "$0"
 exit $code`
 
-// `/subcodex`. Script arguments: $0 the mod's folder; `PRUNE` also $1, an age
-// in days.
-
-/** A shell function: the session files in the mod's Codex home (`$home`), one per line, or what `find` does with them. */
-const SESSIONS = `sessions() { find "$home/sessions" "$home/archived_sessions" -type f -name 'rollout-*.jsonl*' "$@" 2>/dev/null; }`
-
-/** Counts what is kept, one `name=value` per line; `servers` counts those running. */
-const LOOK = `${ALIVE}
-${SESSIONS}
-home="$0/codex-home"
-[ -d "$0" ] && echo "kept=yes"
-echo "sessions=$(sessions | wc -l | tr -d ' ')"
-echo "oldest=$(sessions | sed 's|.*/rollout-||' | sort | head -1 | cut -c1-10)"
-echo "size=$(du -sh "$0" 2>/dev/null | cut -f1 | tr -d ' ')"
-ls "$home"/*.sqlite >/dev/null 2>&1 && echo "state=$(du -ch "$home"/*.sqlite* 2>/dev/null | tail -1 | cut -f1 | tr -d ' ')"
-echo "records=$(find "$0/agents" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
+/** Prints how many servers run, by the pid files in the run folder ($0). */
+const SERVERS = `${ALIVE}
 servers=0
-for file in "$0"/run/*.pid; do
+for file in "$0"/*.pid; do
   [ -f "$file" ] && alive "\${file%.pid}" && servers=$((servers + 1))
 done
-echo "servers=$servers"`
-
-/**
- * Removes session files older than $1 days; prints the count, then the
- * session files left, one per line.
- */
-const PRUNE = `${SESSIONS}
-home="$0/codex-home"
-sessions -mmin +"$(( $1 * 1440 ))" -print -delete | wc -l | tr -d ' '
-find "$home/sessions" -mindepth 1 -type d -empty -delete 2>/dev/null
-sessions
-exit 0`
+echo "$servers"`
 
 /** Removes the mod's folder (only a path ending in `DATA_DIR`). */
 const WIPE = `case "$0" in */${DATA_DIR}) ;; *) exit 1 ;; esac
@@ -84,8 +59,7 @@ const sh = (script: string) => (args: readonly string[]) => ({ argv: ['/bin/sh',
 
 export const POSIX: Host = {
   serve: sh(SERVE),
-  look: sh(LOOK),
-  prune: sh(PRUNE),
+  servers: sh(SERVERS),
   wipe: sh(WIPE),
   version: ([bin = 'codex']) => ({ argv: [bin, '--version'] }),
   // The login shell's PATH.

@@ -3,6 +3,7 @@ stopping sessions. The one place of the tests that tells the systems apart; the 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -28,23 +29,19 @@ def processes() -> list[dict]:
     return json.loads(out.decode('utf-8'))
 
 
-def descendants(roots: set[int], listed: list[dict], held: dict[int, int]) -> list[dict]:
-    """The processes started by the given ones, which have ended, at any depth, still running. `held` is when the
-    process holding each id now started: Windows gives an ended process's id to a later one, and a child started
-    before that one is the ended process's."""
+def descendants(sessions: list[list], listed: list[dict]) -> dict[int, dict]:
+    """The processes the given sessions (id, start, end) started, at any depth, still running, by id. A process's
+    children are those started while it ran: before and after, Windows gives its id to others."""
     children: dict[int, list[dict]] = {}
     for one in listed:
         children.setdefault(int(one['ppid'] or 0), []).append(one)
-    found, todo, seen = [], list(roots), set(roots)
+    found, todo = {}, list(sessions)
     while todo:
-        parent = todo.pop()
-        since = held.get(parent)
+        parent, began, ended = todo.pop()
         for child in children.get(parent, []):
-            ours = since is None or (child['started'] < since if parent in roots else child['started'] >= since)
-            if ours and child['pid'] not in seen:
-                seen.add(child['pid'])
-                found.append(child)
-                todo.append(child['pid'])
+            if int(began) <= child['started'] <= ended and child['pid'] not in found:
+                found[child['pid']] = child
+                todo.append([child['pid'], child['started'], math.inf])
     return found
 
 
@@ -71,7 +68,7 @@ def until_running(command: str) -> str:
     return f"until pgrep -f '^{command}' >/dev/null; do sleep 2; done"
 
 
-def leftovers(sessions: set[int], since: float, root: str) -> list[str]:
+def leftovers(sessions: list[list], since: float, root: str) -> list[str]:
     """The processes of the run still running once its sessions have ended: on Windows those the sessions started,
     and servers of Codex's whose helper is gone; elsewhere those that name a case's home."""
     if not WINDOWS:
@@ -83,7 +80,7 @@ def leftovers(sessions: set[int], since: float, root: str) -> list[str]:
     held = {one['pid']: one['started'] for one in everything}
     listed = [one for one in everything if one['started'] >= int(since)]
     servers = [one for one in listed if 'app-server' in str(one['cmd']) and held.get(one['ppid'], one['started'] + 1) > one['started']]
-    left = {one['pid']: one for one in descendants(sessions, listed, held) + servers}
+    left = descendants(sessions, listed) | {one['pid']: one for one in servers}
     return [f'{one["pid"]} {one["cmd"] or one["name"]}' for one in left.values()]
 
 

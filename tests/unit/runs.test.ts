@@ -24,6 +24,9 @@ function connOf(lines: Rpc[] = []): Conn {
   } as unknown as Conn
 }
 
+/** A server that cannot be read, for the reason given. */
+const unreadable = (why: string): Conn => ({ ...connOf(), next: async () => Promise.reject(new Error(why)) })
+
 describe('a run', () => {
   test('reads the server on until an event is pushed to it, and its end ends it', async $ => {
     const conn = connOf([{ method: 'item/started', params: { threadId: 'root' } }, { method: 'turn/completed', params: { threadId: 'root' } }])
@@ -43,20 +46,37 @@ describe('a run', () => {
   })
 
   test('says why the connection failed, and is over', async $ => {
-    const conn = { ...connOf(), next: async () => Promise.reject(new Error('pipe closed')) } as Conn
-    const run = newRun(engine($), conn)
+    const conn = unreadable('pipe closed')
+    const run = newRun(engine($), conn, async () => undefined)
     expect(await run.pull()).toEqual({ t: 'text', text: 'The connection to Codex failed: pipe closed' })
     expect(await run.pull()).toEqual({ t: 'done' })
+    expect([conn.hasEnded, run.isCut]).toEqual([true, false])
+  })
+
+  test("a read cut short with a row's hook leaves the run going; one cut short with a step's, or by a reload of the mod, ends it", async $ => {
+    const conn = unreadable('The operation was aborted.')
+    const run = newRun(engine($), conn, async () => undefined)
+    expect(await run.readOn()).toBe(false)
+    expect([conn.hasEnded, run.isOver]).toEqual([false, false])
+    const reloaded = newRun(engine($), unreadable('process.read: takes a token this hooks module holds open (host check)'), async () => undefined)
+    for (const one of [run, reloaded]) expect([await one.pull(), one.isOver, one.isCut]).toEqual([{ t: 'done' }, true, true])
     expect(conn.hasEnded).toBe(true)
   })
 
-  test("a read cut short with a row's hook leaves the run going; one cut short with a step's ends it", async $ => {
-    const conn = { ...connOf(), next: async () => Promise.reject(new Error('The operation was aborted.')) } as Conn
+  test('on the server of another agent, says so where that server ends', async $ => {
+    const run = newRun(engine($), unreadable('$.process(/bin/sh) aborted'), undefined, 'Codex ended first.')
+    expect([await run.pull(), await run.pull()]).toEqual([{ t: 'text', text: 'Codex ended first.' }, { t: 'done' }])
+  })
+
+  test("stopped, it waits no longer, though the read in flight is another's", async $ => {
+    const conn = { ...connOf(), next: () => new Promise(() => undefined) } as Conn
+    const reader = newRun(engine($), conn, async () => undefined)
     const run = newRun(engine($), conn)
-    expect(await run.readOn()).toBe(false)
-    expect([conn.hasEnded, run.isOver]).toEqual([false, false])
-    expect(await run.pull()).toEqual({ t: 'done' })
-    expect([conn.hasEnded, run.isOver]).toEqual([true, true])
+    void reader.pull()
+    const waiting = run.pull()
+    run.stop()
+    expect(await waiting).toEqual({ t: 'done' })
+    expect([conn.hasEnded, reader.isOver]).toEqual([false, false])
   })
 
   test("keeps a command's end for its row; where that row has ended, the end is an event, for a row of its own", async $ => {

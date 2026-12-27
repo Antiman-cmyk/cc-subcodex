@@ -1,11 +1,6 @@
 import { MESSAGE } from './bridge'
 import { isEditable } from './edits'
-import type { Ev, Limit, Rpc, Tokens } from './types'
-
-/** Per turn of a thread: the tokens Codex's context held at its latest request to its model, the size a compaction starts from. */
-export type Seen = { asked: number | undefined }
-
-export const newSeen = (asked?: number): Seen => ({ asked })
+import type { Ev, Limit, Rpc, Thread, Tokens } from './types'
 
 /** One of Codex's parsed reads of a command: what it reads, lists or searches. */
 export type CommandAction = { type?: string; command?: string; name?: string; path?: string | null; query?: string | null }
@@ -90,23 +85,17 @@ export function titleOf(command: string): string {
   return file === undefined ? `Run a ${program} script of ${lines} line${lines === 1 ? '' : 's'}` : `Write ${file}`
 }
 
-/** One app-server notification about the agent's own thread, or about none -> its events. */
-export function fromThread(message: Rpc, seen: Seen): Ev[] {
+/** One app-server notification about the thread an agent shows, or about none -> its events. */
+export function fromThread(message: Rpc, thread: Pick<Thread, 'asked'>): Ev[] {
   const params = message.params ?? {}
   const item = params.item as Item | undefined
 
-  if (
-    message.method === 'item/reasoning/summaryTextDelta' ||
-    message.method === 'item/reasoning/textDelta'
-  ) {
-    return [{ t: 'thinking', text: String(params.delta ?? '') }]
-  }
   if (message.method === 'item/started' && (item?.type === 'reasoning' || item?.type === 'agentMessage')) return [{ t: 'responding' }]
   if (message.method === 'item/started' && item?.type === 'commandExecution') {
     const description = actionsText(item.commandActions)
     return [{ t: 'cmd', id: item.id ?? '', command: item.command ?? '', ...(description === undefined ? {} : { description }) }]
   }
-  if (message.method === 'item/completed' && item !== undefined) return completedItem(item, seen)
+  if (message.method === 'item/completed' && item !== undefined) return completedItem(item, thread)
   if (message.method === 'item/commandExecution/outputDelta') {
     return [{ t: 'cmd_output', id: String(params.itemId ?? ''), text: String(params.delta ?? '') }]
   }
@@ -187,21 +176,21 @@ export function fromThread(message: Rpc, seen: Seen): Ev[] {
  * A completed item of the agent's own thread -> its events. Every kind of item
  * Codex's server reports (the 19 of Codex 0.179) is named here.
  */
-function completedItem(item: Item, { asked }: Seen): Ev[] {
+function completedItem(item: Item, { asked }: Pick<Thread, 'asked'>): Ev[] {
   switch (item.type) {
-    // Shown otherwise: the task as the agent was given it, context a hook of
-    // Codex's added, thinking as it streamed, a tool of the mod's (as Codex
+    // Not shown: Codex's reasoning. Shown otherwise: the task as the agent was
+    // given it, context a hook of Codex's added, a tool of the mod's (as Codex
     // asked for it), and sub-agents' starts, ends and the waits for them
     // (threads.ts).
+    case 'reasoning':
     case 'userMessage':
     case 'hookPrompt':
-    case 'reasoning':
     case 'dynamicToolCall':
     case 'subAgentActivity':
     case 'collabAgentToolCall':
       return []
     case 'agentMessage':
-      // A message Codex sent while it works goes to the agent's caller, as message_parent's do.
+      // A message Codex sent while it works goes to the agent's caller.
       if (item.delivery === 'async') return [{ t: 'ctool', name: MESSAGE, args: { message: item.text ?? '' } }]
       return [{ t: 'text', text: item.text ?? '', ...(item.phase === 'final_answer' ? { isClosing: true } : {}) }]
     case 'commandExecution': {

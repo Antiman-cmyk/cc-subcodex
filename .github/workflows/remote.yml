@@ -6,7 +6,7 @@ on:
     inputs:
       os:
         type: choice
-        options: [macos-latest, windows-latest]
+        options: [macos-latest, windows-11-arm]
         required: true
       channel:
         description: The channel's name (branches remote/<channel>/in and remote/<channel>/out)

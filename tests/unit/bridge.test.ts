@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { ToolInfo } from 'claude-code'
 
-import { MESSAGE, RESULT, claudeName, imagesOf, isOffered, sessionTools, toolsFor } from '../../hooks/bridge'
+import { claudeName, imagesOf, isOffered, sessionTools } from '../../hooks/bridge'
 
 // Which of the session's tools Codex is offered.
 
@@ -50,17 +50,10 @@ describe('the session tools as Codex is given them', () => {
     expect(spec[0]?.tools[0]?.inputSchema).toEqual({ type: 'object', additionalProperties: true })
   })
 
-  test("a call of Codex's names the session tool again, or one of the mod's own", () => {
+  test("a call of Codex's names the session tool again", () => {
     expect(claudeName('claude_easel', 'chart')).toBe('mcp__easel__chart')
     expect(claudeName('claude_0f3e2d1c-5b6a-4c7d-8e9f-a0b1c2d3e4f5', 'batch')).toBe('mcp__0f3e2d1c-5b6a-4c7d-8e9f-a0b1c2d3e4f5__batch')
-    expect(claudeName(null, MESSAGE)).toBe(MESSAGE)
-    expect(claudeName(undefined, RESULT)).toBe(RESULT)
-  })
-
-  test('a new thread gets the message tool, the result tool only with a schema, then the session tools', () => {
-    const schema = { type: 'object', properties: { answer: { type: 'integer' } } }
-    expect(toolsFor(undefined, tools).map(tool => tool.name)).toEqual([MESSAGE, 'claude_easel', 'claude_0f3e2d1c-5b6a-4c7d-8e9f-a0b1c2d3e4f5'])
-    expect(toolsFor(schema, []).map(tool => tool.name)).toEqual([MESSAGE, RESULT])
+    expect(claudeName(null, 'other')).toBe('other')
   })
 })
 

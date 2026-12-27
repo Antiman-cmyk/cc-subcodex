@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     env:
       DISABLE_AUTOUPDATER: '1'
@@ -35,4 +35,5 @@ jobs:
           path: |
             ${{ runner.temp }}/e2e
             !${{ runner.temp }}/e2e/**/.sandbox-bin/**
+            !${{ runner.temp }}/e2e/**/tmp/arg0*/**
           include-hidden-files: true

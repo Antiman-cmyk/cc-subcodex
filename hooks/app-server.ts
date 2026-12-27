@@ -11,7 +11,7 @@ import {
 import { checkShared, jsonOf, loginOf, ownConfig, resolvedPath, sandboxChoice, skillRoots } from './codex-home'
 import { hostCommand, isWindows } from './host'
 import { trace } from './log'
-import type { Conn, Rpc } from './types'
+import type { Conn, Rpc, Thread } from './types'
 
 // Runs `codex app-server` and speaks its newline-delimited JSON-RPC: the
 // engine holds the server open (`$.process.open`), and the mod writes each
@@ -87,6 +87,9 @@ async function readMessage(conn: Conn): Promise<Rpc | undefined> {
 /** Whether an error comes from the agent being stopped. */
 export const isAbort = (error: unknown): boolean =>
   /\baborted\b/.test(error instanceof Error ? error.message : String(error))
+
+/** Whether an error comes from the mod being reloaded: the engine ends the processes its old copy (hooks module) held, and opens it none. */
+export const isReloaded = (error: unknown): boolean => /\bhooks module\b/.test(String(error))
 
 /**
  * Takes the server's next message to where it goes: a response to the request
@@ -178,10 +181,8 @@ export function newConn($: EngineInterface, pidFile: string): Conn {
     route: undefined,
     shownOnce: new Set(),
     nextId: 1,
-    threadId: undefined,
-    turnId: undefined,
+    thread: undefined,
     roots: undefined,
-    contextTokens: undefined,
     isUp: false,
     isLoggedIn: false,
     loginError: undefined,
@@ -235,9 +236,16 @@ async function openOnce($: EngineInterface, bin: string, home: string): Promise<
     conn.hasEnded = true
     conn.isUp = false
     // A stopped agent's waits are refused; a server that ended by itself leaves them working, and is retried.
-    conn.isStopped = isAbort(error) && !(await $.clock.sleep(0).then(() => true, () => false))
+    conn.isStopped = isReloaded(error) || (isAbort(error) && !(await $.clock.sleep(0).then(() => true, () => false)))
+    await $.fs.remove(written).catch(() => undefined)
   }
   return conn
+}
+
+/** Interrupts a thread's turn in flight, if there is one. */
+export async function interrupt($: EngineInterface, conn: Conn, thread: Thread | undefined): Promise<void> {
+  if (thread?.turnId === undefined || conn.hasEnded) return
+  await send($, conn, { id: conn.nextId++, method: 'turn/interrupt', params: { threadId: thread.id, turnId: thread.turnId } }).catch(() => undefined)
 }
 
 /** Removes the server's pid file, then stops the server (interrupting a turn in flight). */
@@ -246,13 +254,7 @@ export async function closeConn(
   conn: Conn,
   isMidTurn: boolean,
 ): Promise<void> {
-  if (isMidTurn && conn.threadId !== undefined && conn.turnId !== undefined && !conn.hasEnded) {
-    await send($, conn, {
-      id: conn.nextId++,
-      method: 'turn/interrupt',
-      params: { threadId: conn.threadId, turnId: conn.turnId },
-    }).catch(() => undefined)
-  }
+  if (isMidTurn) await interrupt($, conn, conn.thread)
   conn.hasEnded = true
   // Before the server: ending its tree can last until the session's exit. On Windows the file goes with the server's helper.
   if (!isWindows($)) await $.fs.remove(conn.pidFile).catch(() => undefined)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import glob
 import json
+import math
 import os
 import random
 import re
@@ -28,15 +29,11 @@ CODEX = 'gpt-6.1-terra'  # the Codex model the cases name; its requests go to th
 # Live cases: real Codex on the person's own ChatGPT login, on a small model.
 LIVE_MODEL = 'gpt-6-luna'
 PERSON_CODEX = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
-# A Codex home where `codex sandbox setup --elevated` has run: each case's Codex home links its sandbox setup and
-# chooses that sandbox (Windows without MXC; CI sets it).
-SANDBOX_HOME = os.environ.get('SUBCODEX_TESTS_CODEX_SANDBOX')
-SANDBOX_SETUP = ('.sandbox', '.sandbox-bin', '.sandbox-secrets')
 LIVE_HOSTS = ('chatgpt.com', 'openai.com')
 TOKENS = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
 RUN = f'{random.randrange(16**6):06x}'
-# The sessions this run started, by process id: every process of the run descends from one of them.
-SESSIONS: set[int] = set()
+# The sessions this run started: process id, start and end. Every process of the run descends from one of them.
+SESSIONS: list[list] = []
 # The tool of the rows that mirror Codex's commands: on Windows sessions have the PowerShell tool turned on.
 COMMAND_ROW = 'PowerShell' if host.WINDOWS else 'Bash'
 # What a Windows process needs of the environment, passed to each session as it is.
@@ -77,10 +74,11 @@ class Session:
                 elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                     calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
         self.log = open(os.path.join(folder, 'debug.log'), errors='ignore').read() if os.path.exists(os.path.join(folder, 'debug.log')) else ''
-        self.agents = self._agents()
+        self.pages = self._pages()
+        self.agents = [rows for _, rows in self.pages]
 
-    def _agents(self) -> list[list[dict]]:
-        """Each Codex agent's saved transcript, as rows in order."""
+    def _pages(self) -> list[tuple[str, list[dict]]]:
+        """Each Codex agent's description and saved transcript, as rows in order, the agent started first being first."""
         found = []
         for path in sorted(glob.glob(f'{self.home}/.claude/projects/*/{self.id}/subagents/**/*.jsonl', recursive=True)):
             rows, calls = [], {}
@@ -107,13 +105,18 @@ class Session:
                     elif block.get('type') == 'tool_result' and block.get('tool_use_id') in calls:
                         calls[block['tool_use_id']].update(text=_text(block.get('content')), error=bool(block.get('is_error')))
             if any(row.get('by') == '<synthetic>' or is_codex_model(row.get('by')) for row in rows):
-                found.append(rows)
-        return found
+                began = min(row['at'] for row in rows if 'at' in row)
+                found.append((began, described(path.replace('.jsonl', '.meta.json')), rows))
+        return [(name, rows) for _, name, rows in sorted(found, key=lambda one: one[0])]
 
     # what the cases ask of a session
     @property
     def rows(self) -> list[dict]:
         return self.agents[0] if self.agents else []
+
+    def page(self, name: str) -> list[dict]:
+        """The rows of the agent described as `name`: for a sub-agent of Codex's own, its name."""
+        return next((rows for described, rows in self.pages if described == name), [])
 
     def calls(self, name: str, rows=None) -> list[dict]:
         return [r for r in (self.rows if rows is None else rows) if r['kind'] == 'call' and r['name'].endswith(name)]
@@ -139,6 +142,25 @@ class Session:
         return f'subcodex: {text}' in self.log or text in self.log
 
 
+def described(meta: str) -> str:
+    """An agent's description, from the file beside its transcript."""
+    try:
+        return str(json.load(open(meta, encoding='utf-8')).get('description'))
+    except (OSError, ValueError):
+        return ''
+
+
+def sub_id(c: 'Case', name: str) -> str:
+    """The id of the agent that shows Codex's sub-agent `name`, while the session runs; waits until there is one."""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        for path in glob.glob(f'{c.home}/.claude/projects/*/*/subagents/**/agent-*.meta.json', recursive=True):
+            if described(path) == name:
+                return re.search(r'agent-(.+)\.meta\.json$', path).group(1)
+        time.sleep(0.1)
+    return ''
+
+
 def _seconds(row: dict) -> float:
     """When a transcript's row was made."""
     return datetime.datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
@@ -152,24 +174,20 @@ def _text(content) -> str:
 
 def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tuple = (), resume: str | None = None,
            timeout: int = 300, kill_after: float | None = None, kill_when=None, config: str = '', reviewer: str = 'allow',
-           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100) -> Session:
+           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100, reload_when=None) -> Session:
     """One headless session in the case's folder and home, its model requests answered by `main`, Codex's by
     `codex` (mocks.py), and Codex's reviewer's with `reviewer`; each of Codex's responses reports `codex_input` tokens in.
     `config` is more of the home's Codex config.
     `live`: Codex's requests go to OpenAI instead, on the person's own Codex login (live cases only).
     `prompt` is what the session is given, such as a slash command. The session's process is killed alone
-    `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment."""
+    `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment.
+    Once `reload_when()` is true the session loads the mod again, changed: a copy of it in the case's home."""
     os.makedirs(c.folder, exist_ok=True)
     os.makedirs(f'{c.home}/.codex', exist_ok=True)
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
-    for name in SANDBOX_SETUP if SANDBOX_HOME else ():
-        if os.path.isdir(os.path.join(SANDBOX_HOME, name)) and not os.path.lexists(f'{c.home}/.codex/{name}'):
-            os.symlink(os.path.join(SANDBOX_HOME, name), f'{c.home}/.codex/{name}', target_is_directory=True)
     with Mocks(main, codex, reviewer, codex_input) as mocks:
         # Only the workspace is writable: the case's home, under the temporary folder, is not.
         sandbox = '[sandbox_workspace_write]\nexclude_tmpdir_env_var = true\nexclude_slash_tmp = true\n\n'
-        if SANDBOX_HOME:
-            sandbox += '[windows]\nsandbox = "elevated"\n\n'
         if live:
             # The login file alone, linked: never copied, and nothing else of the person's Codex.
             if not os.path.islink(f'{c.home}/.codex/auth.json'):
@@ -192,12 +210,19 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
         else:
             env.update({'SHELL': os.environ.get('SHELL', '/bin/zsh'), 'TMPDIR': os.environ.get('TMPDIR', '/tmp')})
         env.update(more_env)
-        cmd = [CLAUDE, '-p', prompt, '--plugin-dir', MOD, '--plugin-dir', FIXTURE, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
+        mod = c.home_file('mod') if reload_when else MOD
+        if reload_when:
+            shutil.copytree(MOD, mod, ignore=shutil.ignore_patterns('.git', 'tests'))
+        cmd = [CLAUDE, '-p', *(['--input-format', 'stream-json'] if reload_when else [prompt]), '--plugin-dir', mod, '--plugin-dir', FIXTURE, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
                '--output-format', 'stream-json', '--verbose', '--debug-file', os.path.join(c.folder, 'debug.log'),
                *(['--resume', resume] if resume else []), *extra]
         with open(os.path.join(c.folder, 'out.jsonl'), 'w') as out, open(os.path.join(c.folder, 'err.txt'), 'w') as err:
-            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
-            SESSIONS.add(proc.pid)
+            began = time.time()
+            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.PIPE if reload_when else subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
+            session = [proc.pid, began, math.inf]
+            SESSIONS.append(session)
+            if reload_when:
+                _reload(proc, prompt, mod, reload_when, time.time() + timeout)
             if kill_when:
                 deadline = time.time() + timeout
                 while proc.poll() is None and time.time() < deadline and not kill_when():
@@ -213,12 +238,34 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
                 else:
                     host.stop_tree(proc.pid)
                 proc.wait()
+            session[2] = time.time()
         s = Session(c.folder, c.home, proc.returncode)
         s.mocks = mocks
     hosts = sorted({name for name in re.findall(r'https?://([A-Za-z0-9.-]+)', s.log) if name not in ('127.0.0.1', 'localhost')
                     and not (live and any(name == one or name.endswith(f'.{one}') for one in LIVE_HOSTS))})
     c.check(not hosts, f'no request left the machine{", but to OpenAI" if live else ""} ({hosts[:3]})')
+    notes = [text[:200] for at in range(len([r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')])) for text in told(s, at) if '<system-reminder' in text]
+    c.check(not notes, f'nothing the engine tells its own agents is told to Codex ({notes[:1]})')
     return s
+
+
+def _reload(proc, prompt: str, mod: str, when, deadline: float) -> None:
+    """Gives the session its prompt and, once `when()` is true, has it load the mod again, a file of it changed."""
+    write = lambda message: proc.stdin.write(f'{json.dumps(message)}\n'.encode()) and proc.stdin.flush()
+    write({'type': 'user', 'message': {'role': 'user', 'content': prompt}, 'parent_tool_use_id': None, 'session_id': ''})
+    while proc.poll() is None and time.time() < deadline and not when():
+        time.sleep(0.02)
+    with open(os.path.join(mod, 'hooks', 'log.ts'), 'a', encoding='utf-8') as file:
+        file.write('// Changed.\n')
+    write({'type': 'control_request', 'request_id': 'reload', 'request': {'subtype': 'reload_plugins'}})
+    proc.stdin.close()
+
+
+def told(s: Session, at: int = -1) -> list[str]:
+    """What Codex had been told by its last request (or that at `at`), oldest first: the messages given to it, without the context it adds."""
+    bodies = [r['body'] for r in s.mocks.asked('openai') if r['path'].endswith('/responses')] or [{'input': []}]
+    texts = [_text(item.get('content')) for item in bodies[at]['input'] if item.get('type') == 'message' and item.get('role') == 'user']
+    return [text for text in texts if '<environment_context>' not in text]
 
 
 def live_unavailable() -> str | None:
@@ -267,9 +314,9 @@ def codex_usage(c: 'Case') -> str:
 
 
 def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', head: str = '', **more) -> dict:
-    """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` line."""
-    first = head or f'@codex model={model} effort={effort}'
-    return call('Agent', description='A test task', prompt=f'{first}\n{prompt}' if prompt else first, subagent_type='subcodex:codex', **more)
+    """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` quote it begins with."""
+    first = head or f'> @codex {model} {effort}'
+    return call('Agent', description='A test task', prompt=f'{first}\n\n{prompt}' if prompt else first, subagent_type='subcodex:codex', **more)
 
 
 # ---------------------------------------------------------------- a case
@@ -387,11 +434,13 @@ def codex_threads(c: 'Case') -> list[dict]:
     return found
 
 
-def reported(s: Session) -> dict[str, list[int]]:
+def reported(s: Session, name: str | None = None) -> dict[str, list[int]]:
     """What the rows of the mod's report of Codex's tokens, by model: [input, cached parts included; output], each
     response once (its blocks are rows of their own)."""
     found: dict[str, list[int]] = {}
     for path in glob.glob(f'{s.home}/.claude/projects/*/{s.id}/subagents/**/*.jsonl', recursive=True):
+        if name is not None and described(path.replace('.jsonl', '.meta.json')) != name:
+            continue
         seen = set()
         for line in open(path, errors='ignore'):
             try:
@@ -431,6 +480,16 @@ class Watch:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def then(self, step):
+        """A step of the main session's script, taken once one was seen, or after a minute. Unlike a command of the
+        session's own (`until_running`), it needs no leave."""
+        def wait(_body: dict):
+            deadline = time.time() + 60
+            while self.at is None and time.time() < deadline:
+                time.sleep(0.1)
+            return step
+        return wait
 
 
 def gone(command: str, within: float) -> bool:

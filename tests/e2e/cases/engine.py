@@ -1,6 +1,5 @@
 """The engine side of the mod: results and hand-backs, edits, questions and answers, a SubagentStop hook that keeps
-the agent from ending and a PreToolUse hook that refuses a workflow result, Codex's own sub-agents, long runs,
-workflows, background agents."""
+the agent from ending, Codex's own sub-agents, long runs, background agents."""
 import glob
 import json
 import os
@@ -9,7 +8,7 @@ import shutil
 
 from .. import host
 from ..harness import CODEX, COMMAND_ROW, Case, case, claude, codex_task, no_claude_spend, reported
-from ..mocks import LINES, agent_id, answer, call, latest, note, outputs, patch, run, say, sh, use
+from ..mocks import LINES, agent_id, answer, call, latest, note, patch, pause, run, say, sh, use
 
 # Codex's command: it adds a line to ran.txt each time it runs.
 ONCE = sh('echo ran >> ran.txt; echo hello-from-worker', "Add-Content ran.txt ran; 'hello-from-worker'")
@@ -152,16 +151,9 @@ WORDS = sh('wc -w notes.txt', '(Get-Content notes.txt | Measure-Object -Word).Wo
 COUNTED = [[run(LINES)], answer('notes.txt has 3 lines.'), [run(WORDS)], answer('notes.txt has 3 lines and 3 words.')]
 
 
-# What the hook says to keep an agent from ending (SubagentStop) or to refuse its workflow result (PreToolUse).
-DECISIONS = {'SubagentStop': {'decision': 'block', 'reason': HOOK_SAYS},
-             'PreToolUse': {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                                   'permissionDecisionReason': HOOK_SAYS}}}
-
-
-def _blocking_hook(c: Case, event: str = 'SubagentStop') -> str:
-    """Puts a hook in the person's settings that, once, keeps an agent from ending (SubagentStop) or refuses its
-    workflow result (PreToolUse on StructuredOutput), saying HOOK_SAYS; returns the file where each run of it records
-    what it was given."""
+def _blocking_hook(c: Case) -> str:
+    """Puts a SubagentStop hook in the person's settings that, once, keeps an agent from ending, saying HOOK_SAYS;
+    returns the file where each run of it records what it was given."""
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
     script, kept, mark = (os.path.join(c.home, name).replace('\\', '/') for name in ('stop_hook.py', 'stop-hook.jsonl', 'stop-hook-blocked'))
     open(script, 'w').write(
@@ -171,16 +163,15 @@ def _blocking_hook(c: Case, event: str = 'SubagentStop') -> str:
         f'    open({mark!r}, "x").close()\n'
         'except FileExistsError:\n'
         '    sys.exit(0)\n'
-        f'print({json.dumps(json.dumps(DECISIONS[event]))})\n')
+        f'print({json.dumps(json.dumps({"decision": "block", "reason": HOOK_SAYS}))})\n')
     hook = {'type': 'command', 'command': f'{"python" if shutil.which("python") else "python3"} "{script}"'}
-    entry = {'matcher': 'StructuredOutput', 'hooks': [hook]} if event == 'PreToolUse' else {'hooks': [hook]}
-    json.dump({'hooks': {event: [entry]}}, open(f'{c.home}/.claude/settings.json', 'w'))
+    json.dump({'hooks': {'SubagentStop': [{'hooks': [hook]}]}}, open(f'{c.home}/.claude/settings.json', 'w'))
     return kept
 
 
-def _hook_runs(kept: str, field: str = 'last_assistant_message') -> list:
-    """What each run of the hook was given in `field`: the agent's last message, or the tool's input."""
-    return [json.loads(line).get(field) for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
+def _hook_runs(kept: str) -> list:
+    """What each run of the hook was given as the agent's last message."""
+    return [json.loads(line).get('last_assistant_message') for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
 
 
 def _stop_hook(c: Case, mode: str):
@@ -232,11 +223,6 @@ def _prompt(line: dict) -> int:
     return sum(usage.get(k) or 0 for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
 
 
-def _subs_shown(s) -> bool:
-    """Whether any agent of the session other than the Codex agent has rows the mod wrote."""
-    return len(s.agents) != 1
-
-
 @case
 def team_default(c: Case):
     c.plain()
@@ -257,15 +243,20 @@ def team_default(c: Case):
     c.check(re.search(r'20\d\d', date.get('text', '')), 'two commands side by side: `date` got its own output')
     c.check(any(name in uname.get('text', '') for name in ('Darwin', 'Linux', 'Win32NT')), '... and `uname` its own')
     said = s.said()
-    c.check('[Codex started sub-agent line_counter (' in said and '[Sub-agent line_counter finished]' in said, "the Codex agent's transcript says when its sub-agent started and finished")
-    c.check('Counting the lines' not in said and not any(LINES in command for command in by_command), "the sub-agent's own words and command are not shown")
-    c.check(not _subs_shown(s), 'the sub-agent has no agent of its own')
+    c.check(re.search(r'\[Codex started sub-agent line_counter \(.*\[Sub-agent line_counter finished\]', said, re.S) and said.count('finished]') == 1,
+            f"the Codex agent's transcript says when its sub-agent started and when it finished ({said!r})")
+    c.check('Counting the lines' not in said and not any(LINES in command for command in by_command), "the sub-agent's own words and command are not among its rows")
+    page = s.page('line_counter')
+    c.check(s.said(page) == 'Counting the lines of notes.txt.\nnotes.txt has 3 lines.' and [LINES in str(call['input'].get('command')) for call in s.calls(COMMAND_ROW, page)] == [True],
+            f"they are those of an agent of its own ({[name for name, _ in s.pages]})")
+    c.check('3' in s.calls(COMMAND_ROW, page)[0]['text'], "with the command's own output")
     c.check('/root' not in said, "no path of Codex's is shown")
+    no_claude_spend(c, s, page)
 
 
-def _counted(c: Case, mode: str, last):
+def _counted(c: Case, mode: str, last, most: int = ROW_TOKENS):
     """Codex has a sub-agent count the lines of notes.txt, then ends its turn with `last`. Each of Codex's requests,
-    its sub-agent's too, reports 150,000 tokens in: no two fit in one row."""
+    its sub-agent's too, reports 150,000 tokens in: no two fit in one row, which reports `most` at the most."""
     c.plain()
     parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
               [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
@@ -278,7 +269,7 @@ def _counted(c: Case, mode: str, last):
     c.check(reported(s) == {f'{CODEX}-subcodex': [150_000 * len(requests), 10 * len(requests)]},
             f"the rows report the tokens of each of Codex's {len(requests)} requests once ({reported(s)})")
     prompts = {line['message']['id']: _prompt(line) for line in _lines(s) if line.get('type') == 'assistant' and _prompt(line)}
-    c.check(prompts and max(prompts.values()) <= ROW_TOKENS, f'no row reports more than {ROW_TOKENS} tokens in ({sorted(prompts.values())})')
+    c.check(prompts and max(prompts.values()) <= most, f'no row reports more than {most} tokens in ({sorted(prompts.values())})')
     c.check(not any(r['kind'] == 'compacted' for r in s.rows), "the engine's copy of the context is never cut")
     no_claude_spend(c, s)
     return s
@@ -288,7 +279,9 @@ def _counted(c: Case, mode: str, last):
 def subs_auto(c: Case):
     s = _counted(c, 'auto', answer('My sub-agent counted 3 lines.'))
     said = s.said()
-    c.check('[Codex started sub-agent counter (' in said and '[Sub-agent counter finished]' in said, 'in auto mode too, its start and end are lines')
+    c.check('[Codex started sub-agent counter (' in said and s.said(s.page('counter')).startswith('Counting the lines'), 'in auto mode too, its start is a line and its work is on a page of its own')
+    c.check({model: tokens[0] for model, tokens in reported(s, 'counter').items()} == {f'{CODEX}-subcodex': 300_000}, f"the page reports the sub-agent's own tokens ({reported(s, 'counter')})")
+    c.check(not any('counter' in text or 'notes.txt has 3 lines.' in text for text in s.notified()[:-1]), 'its result goes to no agent of the session')
     checkpoints = [n for n, r in enumerate(s.rows) if r['kind'] == 'call' and r['name'].endswith('checkpoint')]
     closing = [n for n, r in enumerate(s.rows) if r['kind'] == 'text' and 'My sub-agent counted 3 lines.' in r['text']]
     c.check(len(closing) == 1 and len([n for n in checkpoints if n < closing[0]]) >= 2,
@@ -304,7 +297,8 @@ def backlog_auto(c: Case):
 
 @case
 def backlog_default(c: Case):
-    _counted(c, 'default', [note('My sub-agent counted 3 lines.')])
+    s = _counted(c, 'default', [note('My sub-agent counted 3 lines.')], most=3 * 150_000)
+    c.check(s.said().count('My sub-agent counted 3 lines.') == 1, f'its last row takes all that is left, its three requests, and what Codex said last is said once ({s.said()!r})')
 
 
 @case
@@ -313,18 +307,49 @@ def subs_two_default(c: Case):
     parent = [[note('Two sub-agents will look at the notes file.'),
                use('spawn_agent', namespace='collaboration', message='Count for alpha.', task_name='alpha', fork_turns='none'),
                use('spawn_agent', namespace='collaboration', message='Check for beta.', task_name='beta', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              [use('wait_agent', namespace='collaboration', timeout_ms=10000)],
+              [use('wait_agent', namespace='collaboration', timeout_ms=10000)],
               answer('Both sub-agents are done.')]
     alpha = [[note('Alpha is counting the lines.'), run(LINES)], answer('alpha: notes.txt has 3 lines.')]
     beta = [[note('Beta is checking the system.'), run(SYSTEM)], answer('beta: the system is known.')]
     s = claude(c, [codex_task('Look at the notes file with two sub-agents.')],
                {'with two sub-agents': parent, 'Count for alpha.': alpha, 'Check for beta.': beta})
     c.check(s.report() == 'Both sub-agents are done.', f"the result is Codex's own closing message (got {s.report()!r})")
-    said = s.said()
-    for name in ('alpha', 'beta'):
-        c.check(f'[Codex started sub-agent {name} (' in said and f'[Sub-agent {name} finished]' in said, f'the start and end of {name} are lines')
-    c.check('Alpha is' not in said and 'Beta is' not in said, "neither one's words are shown")
+    alpha, beta = s.page('alpha'), s.page('beta')
+    c.check('Alpha is counting' in s.said(alpha) and 'alpha: notes.txt has 3 lines.' in s.said(alpha) and 'Beta' not in s.said(alpha), 'the work of alpha is on its page')
+    c.check('Beta is checking' in s.said(beta) and 'beta: the system is known.' in s.said(beta) and 'Alpha' not in s.said(beta), 'that of beta on its own')
+    c.check('Alpha is' not in s.said() and 'Beta is' not in s.said(), "neither one's words are among the Codex agent's")
+
+
+@case
+def subs_beside_default(c: Case):
+    c.plain()
+    # Codex goes on itself while its sub-agent works.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count slowly.', task_name='counter', fork_turns='none')],
+              [note('I go on meanwhile.'), pause(2), run(YEAR)],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('Both are done.')]
+    sub = [[note('I start counting.'), pause(1), run(LINES)], [pause(3), run(WORDS)], answer('Counted.')]
+    s = claude(c, [codex_task('Have a sub-agent count while you look at the year.')], {'while you look at the year': parent, 'Count slowly.': sub})
+    page, own = s.page('counter'), s.calls(COMMAND_ROW)
+    first, second = s.calls(COMMAND_ROW, page)
+    c.check(first['at'] < own[0]['at'] < second['at'], 'the rows of both come as each works')
+    c.check(page[0]['text'] == 'I start counting.' and first['at'] - page[0]['at'] > 0.5, "the sub-agent's words show at once, as Codex's own do")
+    c.check(s.report() == 'Both are done.', f"the result is Codex's own closing message (got {s.report()!r})")
+
+
+@case
+def subs_tells_default(c: Case):
+    c.plain()
+    # A sub-agent writes to the Codex that started it, which is no sub-agent for that.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count, and tell me.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], *[answer('My sub-agent told me: 3.')] * 2]
+    sub = [[use('send_message', namespace='collaboration', target='/root', message='There are 3.')], answer('Told.')]
+    s = claude(c, [codex_task('Have a sub-agent count and tell you.')], {'Have a sub-agent count': parent, 'Count, and tell me.': sub})
+    c.check([name for name, _ in s.pages] == ['A test task', 'counter'], f'the sub-agent alone has a page as one ({[name for name, _ in s.pages]})')
+    # The sub-agent may finish before Codex's closing message, after it, or not before Codex's turn ends.
+    c.check(s.said().count('My sub-agent told me: 3.') == 1, f"Codex's closing message is on its page once ({s.said()!r})")
+    c.check(s.report() == 'My sub-agent told me: 3.', f"the result is Codex's own closing message (got {s.report()!r})")
 
 
 @case
@@ -337,7 +362,8 @@ def subs_outlived_default(c: Case):
     s = claude(c, [codex_task('Start a sub-agent and do not wait for it.')],
                {'do not wait for it': parent, 'Wait a long while.': sub}, timeout=240)
     c.check(s.report() == 'I did not wait for my sub-agent.', f"the result is Codex's own closing message (got {s.report()!r})")
-    c.check("[Sub-agent sleeper had not finished when Codex's turn ended]" in s.said(), f'the Codex agent says its sub-agent had not finished ({s.said()!r})')
+    c.check(s.said().endswith(')]\nI did not wait for my sub-agent.'), f"it ends the Codex agent's page, said once ({s.said()!r})")
+    c.check(s.said(s.page('sleeper')) == "[Sub-agent sleeper had not finished when Codex's turn ended]", f"the sub-agent's page says that it had not finished ({s.said(s.page('sleeper'))!r})")
     c.check(s.code == 0 and s.result != '', 'the session ends: nothing waits on the sub-agent after Codex has ended')
 
 
@@ -348,14 +374,61 @@ def subs_more_default(c: Case):
     parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
               [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
               [use('followup_task', namespace='collaboration', target='/root/counter', message='Now wait a long while.')],
-              answer('Counted; it goes on waiting.')]
+              [pause(2), answer('Counted; it goes on waiting.')]]
     sub = [[run(LINES)], answer('notes.txt has 3 lines.'), [run(sh('sleep 60', 'Start-Sleep -Seconds 60'))], answer('Slept.')]
     s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent, then give it more.')],
                {'then give it more': parent, 'Count the lines of notes.txt.': sub}, timeout=240)
     c.check(s.report() == 'Counted; it goes on waiting.', f"the result is Codex's own closing message (got {s.report()!r})")
-    said = s.said()
-    c.check('[Sub-agent counter finished]' in said, f'its first task ends with a line ({said!r})')
-    c.check("[Sub-agent counter had not finished when Codex's turn ended]" in said, 'given more to do, it runs again: still running when Codex ends, it is said')
+    page = s.page('counter')
+    c.check(len(s.pages) == 2 and 'notes.txt has 3 lines.' in s.said(page) and len(s.calls(COMMAND_ROW, page)) == 2, 'given more to do, it goes on on the same page')
+    c.check(s.said(page).endswith("[Sub-agent counter had not finished when Codex's turn ended]"), f'which says that it had not finished when Codex ended ({s.said(page)!r})')
+
+
+@case
+def subs_later_auto(c: Case):
+    c.plain()
+    # A later message: Codex, on another server, gives the sub-agent of its earlier turn more to do.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], answer('It counted 3 lines.'),
+              [use('followup_task', namespace='collaboration', target='/root/counter', message='Now the words.')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], answer('And 3 words.')]
+    s = claude(c, [codex_task('Have a sub-agent count.'), say('Waiting.'), lambda body: call('SendMessage', to=agent_id(body), message='And the words?', summary='More'), say('Waiting.')],
+               {'Have a sub-agent count.': parent, 'Count the lines of notes.txt.': COUNTED}, mode='auto')
+    page = s.page('counter')
+    c.check(s.report() == 'And 3 words.' and [name for name, _ in s.pages] == ['A test task', 'counter'], f'no other agent is started ({[name for name, _ in s.pages]})')
+    c.check([call['input'].get('description') for call in s.calls(COMMAND_ROW, page)] == ['Run wc -l notes.txt', 'Run wc -w notes.txt'] or len(s.calls(COMMAND_ROW, page)) == 2, "the sub-agent's page goes on")
+    c.check('3 lines and 3 words' in s.said(page), 'up to its second closing message')
+    no_claude_spend(c, s, page)
+
+
+@case
+def subs_deep_default(c: Case):
+    c.plain()
+    # Agents nest three deep: a sub-agent's own sub-agent still has a page, one below that has none.
+    spawn = lambda name: use('spawn_agent', namespace='collaboration', message=f'Work as {name}.', task_name=name, fork_turns='none')
+    steps = lambda name, below: [[spawn(below)], [use('wait_agent', namespace='collaboration', timeout_ms=30000)], answer(f'{name} is done.')]
+    s = claude(c, [codex_task('Go three deep.')], {'Go three deep.': steps('Codex', 'one'), 'Work as one.': steps('one', 'two'), 'Work as two.': steps('two', 'three'),
+                                                   'Work as three.': [[run(LINES)], answer('three is done.')]})
+    c.check([name for name, _ in s.pages] == ['A test task', 'one', 'one/two'], f'each has a page as deep as agents nest ({[name for name, _ in s.pages]})')
+    c.check('[Codex started sub-agent one/two (' in s.said(s.page('one')), "a sub-agent's own sub-agent starts on its page")
+    c.check('[Codex started sub-agent one/two/three (' in s.said(s.page('one/two')) and '[Sub-agent one/two/three finished]' in s.said(s.page('one/two')), 'below that, its start and end are lines')
+    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')]
+    c.check(reported(s) == {f'{CODEX}-subcodex': [100 * len(requests), 10 * len(requests)]}, f"every request's tokens are reported once ({reported(s)}, {len(requests)} requests)")
+    c.check(s.report() == 'Codex is done.', f"the result is Codex's own closing message (got {s.report()!r})")
+
+
+@case
+def subs_hook_default(c: Case):
+    c.plain()
+    kept = _blocking_hook(c)
+    # The hook keeps the agent that ends first, the sub-agent's, from ending: Codex alone gives it more to do.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              answer('My sub-agent counted.')]
+    s = claude(c, [codex_task('Have a sub-agent count.')], {'Have a sub-agent count.': parent, 'Count the lines of notes.txt.': [[run(LINES)], answer('Three.')]})
+    c.check(_hook_runs(kept) == ['Three.', 'My sub-agent counted.'], f"the person's SubagentStop hook runs for both ({_hook_runs(kept)})")
+    c.check(not any(HOOK_SAYS in str(r['body'].get('input')) for r in s.mocks.asked('openai')), 'what it says of the sub-agent starts nothing')
+    c.check(s.report() == 'My sub-agent counted.', f"the result is Codex's own closing message (got {s.report()!r})")
 
 
 @case
@@ -388,102 +461,6 @@ def long_auto(c: Case):
     c.check(all(len(call['text']) <= 2000 + 6000 + 200 for call in s.calls(COMMAND_ROW)), "each command's mirrored output is held to its start and end")
     back = s.calls('SubagentHandback')
     c.check(back and back[0]['tokens'] == 0, f'the local hand-back costs no tokens ({back[0]["tokens"] if back else "?"} tokens)')
-    no_claude_spend(c, s)
-
-
-WORKFLOW = ('export const meta = { name: "codex-one", description: "One Codex agent with a schema" }; '
-            'const r = await agent("Run one command and tell me what it printed.", { agentType: "subcodex:codex", '
-            'schema: { type: "object", properties: { printed: { type: "string" } }, required: ["printed"] } }); return r;')
-SUBMIT = [[run('echo hello-from-worker')], [use('workflow_result', printed='hello-from-worker')], answer('Submitted.')]
-
-
-def _workflow(c: Case, mode: str):
-    c.plain()
-    main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    # Outside auto mode the Workflow tool needs approval: allowed by rule here.
-    s = claude(c, main, SUBMIT, mode=mode, extra=() if mode == 'auto' else ('--allowedTools', 'Workflow'))
-    forms = s.calls('StructuredOutput')
-    printed = str(forms[0]['input'].get('printed')) if forms else ''
-    c.check(len(forms) == 1 and printed == 'hello-from-worker', f"the workflow's form is filled once, by Codex's workflow_result ({printed!r})")
-    c.check('hello-from-worker' in s.result, 'the workflow returned the filled form')
-    no_claude_spend(c, s)
-    c.check(COMMAND_ROW in [call['name'] for call in s.rows if call['kind'] == 'call'], "the workflow's agent mirrored Codex's command")
-
-
-@case
-def workflow_default(c: Case):
-    _workflow(c, 'default')
-
-
-@case
-def workflow_auto(c: Case):
-    _workflow(c, 'auto')
-
-
-HOOKED = [[run('echo hello-from-worker')], [use('workflow_result', printed='first')], [use('workflow_result', printed='second')],
-          answer('Submitted.')]
-
-
-def _workflow_hook(c: Case, mode: str):
-    c.plain()
-    kept = _blocking_hook(c, 'PreToolUse')
-    main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    s = claude(c, main, HOOKED, mode=mode, extra=() if mode == 'auto' else ('--allowedTools', 'Workflow'))
-    forms = s.calls('StructuredOutput')
-    c.check([str(form['input'].get('printed')) for form in forms] == ['first', 'second'] and HOOK_SAYS in forms[0]['text']
-            and HOOK_SAYS not in forms[1]['text'], 'the first workflow result was refused by the hook, the second taken')
-    runs = _hook_runs(kept, 'tool_input')
-    c.check(runs[:1] == [{'printed': 'first'}], f'the hook was given the first result ({runs[:1]})')
-    told = [out for one in s.mocks.asked('openai') for out in outputs(one['body']) if HOOK_SAYS in out]
-    c.check(told and 'PreToolUse:StructuredOutput hook' in told[0] and 'accepted' not in told[0],
-            "Codex was given the hook's output, marked as the hook's, as the answer to its first submission, not that it was accepted")
-    c.check(told and 'validator' not in told[0], f"... and not as a validator's ({told[:1]})")
-    returned = re.search(r'<result>(.*?)</result>', s.result, re.S)
-    c.check(returned and re.search(r'"printed":\s*"second"', returned.group(1)), f'the workflow returned the result submitted after the hook ({returned and returned.group(1)!r})')
-    no_claude_spend(c, s)
-
-
-@case
-def workflow_hook_default(c: Case):
-    _workflow_hook(c, 'default')
-
-
-@case
-def workflow_hook_auto(c: Case):
-    _workflow_hook(c, 'auto')
-
-
-def _workflow_unsubmitted(c: Case, *later):
-    """A workflow whose Codex ends its first turn without submitting the result, then does `later`."""
-    c.plain()
-    main = [call('Workflow', script=WORKFLOW), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    s = claude(c, main, [answer('It printed hello-from-worker.'), *later], extra=('--allowedTools', 'Workflow'))
-    asked = [str(one['body'].get('input')) for one in s.mocks.asked('openai')]
-    c.check(s.traced('Codex turn 2 (remind)') and 'without submitting the workflow result' in asked[1], 'Codex was asked once more for the result, in another turn')
-    return s
-
-
-@case
-def workflow_reminded(c: Case):
-    s = _workflow_unsubmitted(c, [use('workflow_result', printed='hello-from-worker')], answer('Submitted.'))
-    c.check(len(s.calls('StructuredOutput')) == 1 and 'hello-from-worker' in s.result, 'it submitted the result then, and the workflow returned it')
-
-
-@case
-def workflow_unsubmitted(c: Case):
-    s = _workflow_unsubmitted(c, answer('I have nothing to submit.'))
-    c.check(not s.traced('Codex turn 3') and 'Codex ended without submitting a workflow result.' in s.log, 'without one again, the agent ends with an error, not a third turn')
-    c.check(not s.calls('StructuredOutput'), 'no result is made up')
-
-
-@case
-def workflow_plain_auto(c: Case):
-    c.plain()
-    script = 'export const meta = {name:"plain",description:"Plain Codex result"}; return await agent("Report the greeting.",{agentType:"subcodex:codex"});'
-    main = [call('Workflow', script=script), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    s = claude(c, main, PLAIN, mode='auto')
-    c.check('hello-from-worker' in s.result, 'a workflow without a schema returns the plain report')
-    c.check(not s.calls('StructuredOutput'), 'no structured result is invented')
     no_claude_spend(c, s)
 
 

@@ -17,6 +17,10 @@ export const SYNTHETIC = '<synthetic>'
  * marked as the mod's. The agent's rows report Codex's tokens under it.
  */
 export const codexModel = (model: string | undefined): string => `${model ?? 'codex'}-subcodex`
+/** A model that `codexModel` named: a Codex agent's. */
+export const OWN_MODEL = /-subcodex$/
+/** Codex's levels of reasoning effort: by them the `@codex` quote's words tell a level from a model. */
+export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
 /** The service tier of Codex's Fast mode, as its model catalog names it. */
 export const FAST_TIER = 'priority'
 
@@ -61,6 +65,9 @@ export const LIVE_CHARS = 4_000
  * still running: under the 20 minutes the engine lets a `tool.call` hook wait.
  */
 export const STILL_RUNNING_MS = 19 * 60_000
+/** What the agent that shows a sub-agent of Codex's own is given: as it starts, and for each later turn of the sub-agent's. */
+export const SUB_TASK = 'Codex started this sub-agent itself. The task it gave it is encrypted; what the sub-agent does is shown here.'
+export const MORE_WORK = 'Codex gave this sub-agent more to do.'
 /** The description of the row that shows how a command ended, where its own row ended first. */
 export const ENDED_LATER = "How Codex's command ended"
 /**

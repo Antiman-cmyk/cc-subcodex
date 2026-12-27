@@ -56,6 +56,19 @@ def bridge_auto(c: Case):
 
 
 @case
+def bridge_sub(c: Case):
+    c.plain()
+    # A sub-agent of Codex's own that starts with Codex's context has the session's tools too.
+    parent = [[use('spawn_agent', namespace='collaboration', message='Get a stamp.', task_name='stamper', fork_turns='all')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], answer('My sub-agent has a stamp.')]
+    sub = [[use('stamp', namespace=STAMP_NAMESPACE, word='W1')], lambda body: answer(f'The stamp tool returned: {outputs(body)[-1]}')]
+    s = claude(c, [codex_task('Have a sub-agent get a stamp.')], {'Task name: /root/stamper': sub, 'Have a sub-agent': parent})
+    page = s.page('stamper')
+    c.check(['STAMP-W1-OK' in call['text'] for call in s.calls('claude_tool', page)] == [True] and not s.calls('claude_tool'), "its call is a row of its own page, not of Codex's")
+    c.check('STAMP-W1-OK' in s.said(page), f'and it had the result ({s.said(page)!r})')
+
+
+@case
 def bridge_beside_command(c: Case):
     c.plain()
     # Codex starts a long command and, further on in the same response, calls the session's tool: it waits on both.

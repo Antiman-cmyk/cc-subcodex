@@ -1,5 +1,5 @@
 """Codex asking leave to act outside its sandbox, its sub-agents too: its own reviewer answers.
-Where it needs none: the directories added to the Claude session, and the `@codex` line's working directory."""
+Where it needs none: the directories added to the Claude session, and the directory the `@codex` quote names."""
 import json
 import os
 import re
@@ -81,9 +81,9 @@ def leave_none_cwd(c: Case):
     c.plain()
     elsewhere = os.path.join(c.home, 'elsewhere dir')
     os.makedirs(elsewhere, exist_ok=True)
-    s = claude(c, [codex_task('Create the mark file where you work.', head=f'@codex model={CODEX} cwd="{elsewhere}"')],
+    s = claude(c, [codex_task('Create the mark file where you work.', head=f'> @codex {CODEX}\n> ~/elsewhere dir')],
                [[run(touch('mark'))], answer('Done.')])
-    c.check(os.path.exists(os.path.join(elsewhere, 'mark')), "Codex worked in the line's directory, and its sandbox let it write there")
+    c.check(os.path.exists(os.path.join(elsewhere, 'mark')), "Codex worked in the directory named from the home folder, and its sandbox let it write there")
     c.check(not os.path.exists(os.path.join(c.folder, 'mark')), "not in the session's")
     c.check('reviewer' not in s.said(), 'no reviewer line')
 
@@ -91,10 +91,10 @@ def leave_none_cwd(c: Case):
 @case
 def leave_cwd_refused(c: Case):
     c.plain()
-    s = claude(c, [codex_task('Go.', head=f'@codex model={CODEX} cwd=relative/dir'), say('Noted.')], [answer('Done.')])
-    agent = [call for call in s.main if call['name'] == 'Agent']
-    c.check(agent and agent[0]['error'] and "cwd is not the absolute path of a directory: relative/dir" in agent[0]['text'],
-            f"a cwd that is not an absolute directory refuses the call ({agent[0]['text'][:200] if agent else 'no call'!r})")
+    s = claude(c, [[codex_task('Go.', head=f'> @codex {CODEX}\n> ~/none'), codex_task('Go.', head=f'@codex model={CODEX} cwd=relative/dir')], say('Noted.')], [answer('Done.')])
+    refused = [call['text'] for call in s.main if call['name'] == 'Agent' and call['error']]
+    c.check(len(refused) == 2 and all(f'not by its full path: {path}' in text for path, text in zip(('~/none', 'relative/dir'), refused)),
+            f'a directory that is not there, or not named by its full path, refuses the call ({refused})')
     c.check(not s.agents, 'no Codex agent started')
 
 

@@ -44,7 +44,7 @@ export function lastLines(text: string): string[] {
 }
 
 export function registerLive(on: Parameters<Register>[0]): void {
-  on('ui.render', { component: 'ToolUse', props: { tool: /^(Bash|PowerShell)$/, tool_use_id: OWN_CALL, isRunning: true } }, async ($, e, next) => {
+  on('ui.render', { component: 'ToolUse', props: { tool: ['Bash', 'PowerShell'], tool_use_id: OWN_CALL, isRunning: true } }, async ($, e, next) => {
     const output = (await read($, live))[e.props.tool_use_id]
     const lines = output === undefined ? [] : lastLines(output)
     if (lines.length === 0) return next(e)

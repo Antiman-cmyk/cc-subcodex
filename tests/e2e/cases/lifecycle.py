@@ -1,4 +1,4 @@
-"""An agent's lifecycle: resumed by a new process, stopped, killed, continued after either, isolated in a worktree, run side by side (in one message and in a workflow).
+"""An agent's lifecycle: resumed by a new process, stopped, killed, continued after either, isolated in a worktree, run side by side.
 
 The stand-in for Codex's model keeps nothing between requests: where Codex answers with a codeword from an
 earlier turn, it has it only because Codex itself kept the thread and gave it back."""
@@ -10,9 +10,9 @@ import re
 import time
 
 from .. import host
-from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, no_claude_spend, running,
-                       until_running)
-from ..mocks import agent_id, answer, call, latest, results, run, say, sh, use
+from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, running,
+                       sub_id, told, until_running)
+from ..mocks import agent_id, answer, call, latest, note, outputs, pause, run, say, sh, use
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
 
@@ -85,6 +85,83 @@ def stop_auto(c: Case):
     c.check(gone(f'sleep {seconds}', 3), "after the stop, Codex's command is gone")
     # Either the mod's interrupt or the engine's stop ends the server.
     c.check(re.search(r'Codex interrupted|(/bin/sh|pwsh\.exe) stopped: the op was aborted', s.log), "Codex's server was stopped with the agent")
+
+
+@case
+def stop_sub(c: Case):
+    c.plain()
+    seconds = random.randrange(4000, 9000)
+    # Two of Codex's three sub-agents are stopped as any agent is, one at a command, one while its model thinks:
+    # Codex, whose list says so, goes on with the third.
+    spawn = lambda name: use('spawn_agent', namespace='collaboration', message=f'Work as {name}.', task_name=name, fork_turns='none')
+    parent = [[spawn('sleeper'), spawn('thinker'), spawn('counter')], [use('wait_agent', namespace='collaboration', timeout_ms=20000)],
+              [use('list_agents', namespace='collaboration')], lambda body: answer(f"{outputs(body)[-1].count('interrupted')} were interrupted.")]
+    stop = lambda name: lambda body: call('TaskStop', task_id=sub_id(c, name))
+    asleep = Watch(f'sleep {seconds}')
+    s = claude(c, [codex_task('Have three sub-agents work.'), asleep.then(_stop()[0]), stop('sleeper'), stop('thinker'), say('Waiting.')],
+               {'Have three sub-agents work.': parent, 'Work as sleeper.': [[run(f'sleep {seconds}')], answer('Slept.')],
+                'Work as thinker.': [[note('I think.'), pause(15), run('echo thought')], answer('Thought.')],
+                'Work as counter.': [[run('sleep 8; echo counted')], answer('Counted.')]})
+    c.check(asleep.at is not None, 'the first was at its command when it was stopped')
+    c.check(gone(f'sleep {seconds}', 10), 'its command was stopped with it')
+    c.check(s.report() == '2 were interrupted.', f'Codex sees both, and goes on to its closing message (got {s.report()!r})')
+    c.check('counted' in s.calls(COMMAND_ROW, s.page('counter'))[0]['text'] and s.said(s.page('counter')) == 'Counted.', 'the third went on to its end')
+    c.check(s.said(s.page('thinker')) == 'I think.', f"the second one's page ends where it was stopped ({s.said(s.page('thinker'))!r})")
+
+
+def _loads(s) -> int:
+    """How many times the session loaded the mod."""
+    return len(re.findall(r'hooks module subcodex@inline loaded', s.log))
+
+
+# What Codex is told in the turn that follows one that a reload of the mod cut off.
+CUT_OFF = 'The program you run in was restarted, which cut your last turn off'
+GO_ON = 'Nothing new has been asked of you: go on with the task.'
+
+
+@case
+def reload_thinking(c: Case):
+    c.plain()
+    # The mod is loaded again while Codex's model is in the middle of a response, and the server ends with the mod's old copy.
+    asked = []
+    codex = [lambda body: asked.append(1) or [note('I start.'), pause(6), run('echo late')], *[answer('The whole result.')] * 3]
+    s = claude(c, [codex_task('Report.')], codex, reload_when=lambda: asked)
+    c.check(_loads(s) == 2, f'the mod was loaded again as Codex worked ({_loads(s)} loads)')
+    given = told(s)
+    c.check(len(given) == 2 and given[0] == 'Report.' and CUT_OFF in given[1] and GO_ON in given[1], f'Codex goes on in its own thread, told that it was cut off, not given its task again ({given})')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message, not what it had said by then (got {s.report()!r})")
+
+
+@case
+def reload_waiting(c: Case):
+    c.plain()
+    seconds = random.randrange(4000, 9000)
+    sent = []
+    # The same while Codex waits on a sub-agent of its own, with a message on its way to the agent.
+    parent = [[note('I start.'), use('spawn_agent', namespace='collaboration', message='Sleep.', task_name='sleeper', fork_turns='none')],
+              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], *[answer('The whole result.')] * 3]
+    write = lambda body: sent.append(time.time()) or call('SendMessage', to=agent_id(body), message='And name a fruit.', summary='More')
+    s = claude(c, [codex_task('Have a sub-agent sleep, then report.'), Watch(f'sleep {seconds}').then(write), say('Waiting.')],
+               {'Have a sub-agent': parent, 'Sleep.': [[run(f'sleep {seconds}')], answer('Slept.')]}, reload_when=lambda: sent and time.time() - sent[0] > 0.7)
+    c.check(_loads(s) == 2, f'the mod was loaded again as Codex worked ({_loads(s)} loads)')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
+    given = told(s)
+    c.check(len(given) == 2 and CUT_OFF in given[1] and 'And name a fruit.' in given[1] and GO_ON not in given[1], f'Codex goes on in its own thread, with the message that was on its way ({given})')
+    _one_thread(c)
+    c.check(not any(call['error'] for call in s.calls('checkpoint')), 'the row between the two copies of the mod is no error')
+    c.check(s.said(s.page('sleeper')) == "[Sub-agent sleeper had not finished when Codex's turn ended]", f"the sub-agent's page says that it had not finished ({s.said(s.page('sleeper'))!r})")
+    c.check(gone(f'sleep {seconds}', 10), "nothing of the old server's is left running")
+
+
+@case
+def reload_starting(c: Case):
+    c.plain()
+    # The mod is loaded again as the agent starts.
+    s = claude(c, [codex_task('Report.')], [answer('The whole result.')], reload_when=lambda: '"task_started"' in open(f'{c.folder}/out.jsonl', encoding='utf-8').read())
+    c.check(_loads(s) == 2, f'the mod was loaded again as the agent started ({_loads(s)} loads)')
+    given = told(s)
+    c.check(len([one for one in given if 'Report.' in one]) == 1 and given[-1].endswith('Report.'), f'Codex is given its task, once ({given})')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
 
 
 @case
@@ -178,53 +255,6 @@ def killed_then_continue(c: Case):
     c.check(word in second.report(), 'and Codex went on from where it was cut off: its own thread still had the codeword')
     _one_thread(c)
     c.check('resuming with' not in second.said(), 'the thread was reopened on its own model: Codex has no model change to warn of')
-
-
-def _parallel_workflow(a: str, b: str) -> str:
-    schema = '{ type: "object", properties: { printed: { type: "string" } }, required: ["printed"] }'
-    one = lambda w: (f'() => agent("@codex model={CODEX} effort=low\\nRun the shell command: echo {w}   and report what it printed.", '
-                     f'{{ agentType: "subcodex:codex", label: "{w}", schema: {schema} }})')
-    return ('export const meta = { name: "codex-two", description: "Two Codex agents side by side, each with a schema" }; '
-            f'const [a, b] = await parallel([{one(a)}, {one(b)}]); return {{ a, b }};')
-
-
-@case
-def workflow_parallel(c: Case):
-    c.plain()
-    a, b = f'KIWI-{random.randrange(1000, 9999)}', f'FIG-{random.randrange(1000, 9999)}'
-    form = lambda w: [[run(f'echo {w}')], [use('workflow_result', printed=w)], answer('Submitted.')]
-    main = [call('Workflow', script=_parallel_workflow(a, b)), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    s = claude(c, main, {a: form(a), b: form(b)}, mode='auto')
-    c.check(len(s.agents) == 2, f'two Codex agents ran ({len(s.agents)} found)')
-    forms = [str(call['input'].get('printed')) for rows in s.agents for call in s.calls('StructuredOutput', rows)]
-    c.check(sorted(forms) == sorted([a, b]), f"each agent's form is filled from its own Codex run ({forms})")
-    c.check(a in s.result and b in s.result, 'the workflow returned both')
-    for rows in s.agents:
-        no_claude_spend(c, s, rows)
-    threads = [t for t in codex_threads(c) if t['source'] == 'vscode']
-    c.check(len(threads) == 2 and all(t['model'] == CODEX and t['effort'] == 'low' for t in threads),
-            "each ran on a Codex thread of its own, on the model and effort its prompt's first line named")
-
-
-@case
-def workflow_validation(c: Case):
-    c.plain()
-    schema = '{type:"object",properties:{answer:{type:"integer"},meta:{type:"object",properties:{ok:{type:"boolean"}},required:["ok"]},note:{type:"string"}},required:["answer","meta"]}'
-    script = (f'export const meta={{name:"schema-test",description:"Validate a nested output"}}; '
-              f'return await agent({json.dumps(f"@codex model={CODEX} effort=low" + chr(10) + "Report the answer.")},{{agentType:"subcodex:codex",schema:{schema}}});')
-    codex = [[use('workflow_result', answer='invalid', meta={'ok': True})],
-             [use('workflow_result', answer=7, meta={'ok': True}, note='SCHEMA-OK')],
-             answer('Submitted.')]
-    main = [call('Workflow', script=script), say('Waiting for the workflow.'), lambda body: say(f'It returned: {latest(body)}')]
-    s = claude(c, main, codex, mode='auto')
-    forms = s.calls('StructuredOutput')
-    c.check(len(forms) >= 2 and forms[0]['error'] is True, 'the native validator rejects the invalid first result')
-    asked = [r for r in s.mocks.asked('openai') if 'answer' in json.dumps(r['body'].get('input', [])) and 'invalid' in json.dumps(r['body'].get('input', []))]
-    c.check(len(asked) >= 2, "Codex was given the validator's error before its second submission")
-    c.check(forms and forms[-1]['input'] == {'answer': 7, 'meta': {'ok': True}, 'note': 'SCHEMA-OK'} and forms[-1]['error'] is False,
-            'the corrected result is accepted, nested and optional properties preserved')
-    c.check('SCHEMA-OK' in s.result, 'the workflow returns the accepted object')
-    no_claude_spend(c, s)
 
 
 @case

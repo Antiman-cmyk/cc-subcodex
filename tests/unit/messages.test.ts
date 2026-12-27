@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { agentOf, merged, newAgent, recordPath, remember, rowText, saidTo, untaken } from '../../hooks/agents'
+import { unsentMessage } from '../../hooks/steps'
 
 // The test runner's own timer, which the Mod API types do not declare.
 declare const setTimeout: (callback: (...args: unknown[]) => void, ms: number) => unknown
@@ -10,7 +11,6 @@ declare const setTimeout: (callback: (...args: unknown[]) => void, ms: number) =
 
 const agentWith = (turns: number) => ({
   ...newAgent({ model: undefined, effort: undefined }, 'default', undefined),
-  task: 'Fix the bug.',
   turns,
 })
 const sessionOf = (rows: unknown) => ({ session: { messages: async () => rows } }) as unknown as EngineInterface
@@ -24,7 +24,7 @@ describe('what the agent has been told', () => {
     expect(rowText([{ type: 'text', text: said }, { type: 'image' }])).toBe(said)
   })
 
-  test('its task and each later message; those since its last reply are fresh', async () => {
+  test('its task and each later message, without what the host adds', async () => {
     const rows = [
       { role: 'user', text: 'Fix the bug.', toolUses: [] },
       { role: 'assistant', text: '', toolUses: [{ name: 'Bash' }] },
@@ -34,21 +34,11 @@ describe('what the agent has been told', () => {
       { role: 'user', text: 'Now add a test.', toolUses: [] },
       { role: 'user', text: 'And run it.', toolUses: [] },
     ]
-    expect(await saidTo(sessionOf(rows), 'a', agentWith(1))).toEqual({
-      all: ['Fix the bug.', 'Now add a test.', 'And run it.'],
-      fresh: ['Now add a test.', 'And run it.'],
-    })
+    expect(await saidTo(sessionOf(rows), 'a')).toEqual(['Fix the bug.', 'Now add a test.', 'And run it.'])
   })
 
-  test('before any reply, everything said is fresh', async () => {
-    const rows = [{ role: 'user', text: 'Fix the bug.', toolUses: [] }]
-    expect(await saidTo(sessionOf(rows), 'a', agentWith(0))).toEqual({ all: ['Fix the bug.'], fresh: ['Fix the bug.'] })
-  })
-
-  test('a conversation that cannot be read is the task, fresh only before the first Codex turn', async () => {
-    const denied = sessionOf({ deny: 'not readable' })
-    expect(await saidTo(denied, 'a', agentWith(0))).toEqual({ all: ['Fix the bug.'], fresh: ['Fix the bug.'] })
-    expect(await saidTo(denied, 'a', agentWith(1))).toEqual({ all: ['Fix the bug.'], fresh: [] })
+  test('nothing where the conversation cannot be read', async () => {
+    expect(await saidTo(sessionOf({ deny: 'not readable' }), 'a')).toEqual([])
   })
 })
 
@@ -86,17 +76,34 @@ const filesOf = (files: Record<string, string>) =>
   }) as unknown as EngineInterface
 
 describe('an agent the session does not list', () => {
-  test("is a Codex agent where the mod keeps its record (a workflow's), restored with its thread and messages", async () => {
-    const record = { threadId: 'thread-1', settings: { model: 'gpt-x', effort: 'low' }, mode: 'auto', unsent: ['Go on.'], isWorkflow: true }
-    const $ = filesOf({ '/h/.claude/subcodex/agents/wf-agent-1.json': JSON.stringify(record) })
-    const agent = await agentOf($, 'wf-agent-1')
+  test('is a Codex agent where the mod keeps its record, restored with its thread and messages', async () => {
+    const record = { threadId: 'thread-1', settings: { model: 'gpt-x', effort: 'low' }, mode: 'auto', unsent: ['Go on.'] }
+    const $ = filesOf({ '/h/.claude/subcodex/agents/agent-1.json': JSON.stringify(record) })
+    const agent = await agentOf($, 'agent-1')
     expect(agent?.threadId).toBe('thread-1')
     expect(agent?.unsent).toEqual(['Go on.'])
-    expect(agent?.isWorkflow).toBe(true)
   })
 
   test('is not one where the mod keeps no record', async () => {
     expect(await agentOf(filesOf({}), 'someone-else')).toBe(undefined)
+  })
+})
+
+describe("a message of Codex's that a reload of the mod came before", () => {
+  const asks = { tool: 'mcp__subcodex__claude_tool', input: { name: 'message_parent', arguments: { message: 'Halfway there.' } } }
+  const left = (...toolUses: unknown[]) => unsentMessage(sessionOf(toolUses.map(use => ({ role: 'assistant', text: '', toolUses: [use] }))), 'a', { ...agentWith(1), caller: 'parent' })
+
+  test('is the one the transcript asks for last, and is sent to the caller', async () => {
+    const message = { to: 'parent', summary: 'Message from Codex', message: 'Halfway there.' }
+    expect(await left({ tool: 'Bash', input: {} }, asks)).toEqual(message)
+    expect(await left(asks, { tool: 'mcp__subcodex__checkpoint', input: {} })).toEqual(message)
+  })
+
+  test('is none where it was sent, where something else came last, or where the transcript cannot be read', async () => {
+    expect(await left(asks, { tool: 'SendMessage', input: {} })).toBeUndefined()
+    expect(await left(asks, { tool: 'Bash', input: {} })).toBeUndefined()
+    expect(await left({ tool: 'mcp__subcodex__claude_tool', input: { name: 'mcp__easel__chart', arguments: {} } })).toBeUndefined()
+    expect(await unsentMessage(sessionOf({ deny: 'no such agent' }), 'a', agentWith(1))).toBeUndefined()
   })
 })
 

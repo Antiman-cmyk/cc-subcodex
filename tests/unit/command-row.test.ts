@@ -107,7 +107,7 @@ test('a command still running when Codex asks the agent for something to do is a
   say({ t: 'responding' })
   expect(await first).toEqual(running(': Codex went on with other work while it runs'))
   const second = answer('b')
-  say({ t: 'ctool', rpc: 7, name: 'message_parent', args: { message: 'halfway' } })
+  say({ t: 'ctool', rpc: 7, name: 'mcp__easel__chart', args: { title: 'Halfway' } })
   expect(await second).toEqual(running(': Codex went on with other work while it runs'))
 })
 
