@@ -9,6 +9,8 @@ export type Item = {
   id?: string
   type?: string
   text?: string
+  // What Codex was told: `userMessage`.
+  content?: { text?: string }[]
   // Whether a message is said along the way or is the final answer: `agentMessage`.
   // `delivery` is `async` for one Codex sent while it works (a message, a question it does not wait on).
   phase?: string | null

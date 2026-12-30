@@ -15,10 +15,10 @@ const runOf = (events: Ev[]): Run => {
   run.isOver = true
   return run
 }
-type Say = (text: string) => AsyncGenerator<TurnStepChunk, boolean>
-async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', take?: () => Tokens | undefined, isDue?: () => boolean, say?: Say) {
+type Say = (text: string, spent?: Tokens) => AsyncGenerator<TurnStepChunk, boolean>
+async function step(run: Run, commandTool: 'Bash' | 'PowerShell' = 'Bash', pending?: Tokens[], say?: Say) {
   const chunks: TurnStepChunk[] = []
-  const walk = mirror(STEP, run, commandTool, take, isDue, say)
+  const walk = mirror(STEP, run, commandTool, pending, say)
   for (;;) {
     const next = await walk.next()
     if (next.done === true) return { chunks, result: next.value }
@@ -54,7 +54,10 @@ describe('a step written from what Codex does', () => {
     expect(chunks.filter(chunk => chunk.kind === 'text')).toEqual([])
     expect('ended' in result ? [] : result.toolUses).toEqual([{ name: 'Bash', input: { command: 'make test', description: "How Codex's command ended" } }])
     expect([...run.rows.values()]).toEqual([end])
-    expect(run.background.size).toBe(0)
+    // Auto mode may pass over a row for a queued message before tool.call.
+    run.events.unshift(...run.rows.values())
+    run.rows.clear()
+    expect((await step(run)).result).toEqual(result)
   })
 
   test('a command is described as Codex read it, where it could tell', async () => {
@@ -105,7 +108,7 @@ describe('a step written from what Codex does', () => {
   test('a text with nothing behind it yet is shown at once, as a block before what follows', async () => {
     const shown: string[] = []
     const run = runOf([{ t: 'text', text: '[Codex waited 2 s]', isAside: true }, { t: 'text', text: 'First I look.' }])
-    const { chunks, result } = await step(run, 'Bash', undefined, undefined, async function* (text) {
+    const { chunks, result } = await step(run, 'Bash', undefined, async function* (text) {
       shown.push(text)
       run.events.push({ t: 'cmd', id: 'exec-1', command: 'ls' })
       return true
@@ -117,12 +120,12 @@ describe('a step written from what Codex does', () => {
 
   test('where that cannot be done, and for the closing message, the text is in the step itself', async () => {
     const asked: string[] = []
-    const { chunks } = await step(runOf([{ t: 'text', text: 'First I look.' }]), 'Bash', undefined, undefined, async function* (text) {
+    const { chunks } = await step(runOf([{ t: 'text', text: 'First I look.' }]), 'Bash', undefined, async function* (text) {
       asked.push(text)
       return false
     })
     expect(chunks).toEqual([{ kind: 'text', index: 0, text: 'First I look.' }])
-    const last = await step(runOf([{ t: 'text', text: 'All done.', isClosing: true }]), 'Bash', undefined, undefined, async function* (text) {
+    const last = await step(runOf([{ t: 'text', text: 'All done.', isClosing: true }]), 'Bash', undefined, async function* (text) {
       asked.push(text)
       return true
     })
@@ -146,7 +149,7 @@ describe("the tokens of Codex's requests", () => {
   const spent = (input: number, output: number): Tokens => ({ input, cached: 30, cacheWrite: 10, output })
 
   test('a row reports them, under the agent\'s model, with the cached parts apart from the input', async () => {
-    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', () => spent(100, 7))
+    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', [spent(100, 7)])
     expect(!('ended' in result) && result.usage).toEqual({
       model: '<synthetic>',
       input_tokens: 60,
@@ -157,36 +160,37 @@ describe("the tokens of Codex's requests", () => {
   })
 
   test('a row with none to report has zero tokens', async () => {
-    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', () => undefined)
+    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', [])
     expect(!('ended' in result) && result.usage).toEqual({ model: '<synthetic>', input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
   })
 
-  test('all that no row has reported goes to the next, summed', () => {
+  test('of several, each but the latest is a message of its own before the row', async () => {
+    const said: [string, Tokens | undefined][] = []
+    const say: Say = async function* (text, tokens) { said.push([text, tokens]); return true }
+    const { chunks, result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', [spent(100, 1), spent(200, 2), spent(300, 3)], say)
+    expect(said).toEqual([['', spent(100, 1)], ['', spent(200, 2)]])
+    expect(chunks[0]).toMatchObject({ kind: 'tool', index: 2 })
+    expect(!('ended' in result) && result.usage?.output_tokens).toBe(3)
+  })
+
+  test('all known before the closing message are reported before it, so that the last row has that message\'s own request', async () => {
+    const said: (Tokens | undefined)[] = []
+    const pending = [spent(100, 1), spent(200, 2)]
+    const { chunks } = await step(runOf([{ t: 'text', text: 'All done.', isClosing: true }, { t: 'done' }]), 'Bash', pending, async function* (_text, tokens) { said.push(tokens); return true })
+    expect(said).toEqual([spent(100, 1), spent(200, 2)])
+    expect(pending).toEqual([])
+    expect(chunks).toEqual([{ kind: 'text', index: 2, text: 'All done.' }])
+  })
+
+  test('where that cannot be done, the row reports them all, summed', async () => {
+    const { result } = await step(runOf([{ t: 'cmd', id: 'c1', command: 'ls' }]), 'Bash', [spent(100, 1), spent(200, 2)])
+    expect(!('ended' in result) && result.usage?.output_tokens).toBe(3)
+  })
+
+  test('taken together, they are summed, and none is left', () => {
     const pending = [spent(100, 1), spent(200, 2)]
     expect(takeSpent(pending)).toEqual({ input: 300, cached: 60, cacheWrite: 20, output: 3 })
     expect(pending).toEqual([])
-    expect(takeSpent(pending)).toBe(undefined)
-  })
-
-  test('with a limit, the oldest that fit in it go to the next row, and a larger one alone', () => {
-    const pending = [spent(100, 1), spent(150, 2), spent(400, 3), spent(50, 4)]
-    expect(takeSpent(pending, 250)?.input).toBe(250)
-    expect(takeSpent(pending, 250)?.input).toBe(400)
-    expect(takeSpent(pending, 250)?.input).toBe(50)
-    expect(pending).toEqual([])
-  })
-
-  test("while more is due, Codex's closing message waits: the step ends before it in a checkpoint", async () => {
-    const run = runOf([{ t: 'text', text: '[Sub-agent counter finished]', isAside: true }, { t: 'text', text: 'All done.', isClosing: true }])
-    const pending = [spent(100, 1), spent(100, 1)]
-    const take = () => takeSpent(pending, 100)
-    const isDue = () => pending.length > 0
-    const first = (await step(run, 'Bash', take, isDue)).result
-    expect(first).toMatchObject({ answer: '[Sub-agent counter finished]', toolUses: [{ name: 'mcp__subcodex__checkpoint', input: {} }] })
-    expect(first).toMatchObject({ usage: { input_tokens: 60 } })
-    expect((await step(run, 'Bash', take, isDue)).result).toMatchObject({ answer: '', toolUses: [{ name: 'mcp__subcodex__checkpoint' }] })
-    const last = (await step(run, 'Bash', take, isDue)).result
-    expect('ended' in last && last.answer).toBe('All done.')
-    expect(pending).toEqual([])
+    expect(takeSpent(pending)).toEqual({ input: 0, cached: 0, cacheWrite: 0, output: 0 })
   })
 })

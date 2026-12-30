@@ -5,7 +5,7 @@ import os
 import re
 
 from ..harness import CODEX, COMMAND_ROW, Case, case, claude, codex_task
-from ..mocks import agent_id, answer, call, latest, run, say, touch, use
+from ..mocks import agent_id, answer, call, latest, run, say, spawn, touch, wait_subs
 
 WHY = 'The task asks to create this file outside the workspace.'
 
@@ -15,14 +15,9 @@ def _leave(c: Case, mode: str, reviewer: str = 'allow'):
     target = c.home_file('mark')
     s = claude(c, [codex_task('Create the mark file outside the workspace.')],
                [[run(touch(target), escalate=WHY)], answer('Done.')], mode=mode, reviewer=reviewer)
-    c.check(re.search(r'approvals \S+/auto_review,', s.log) and _reviews(s), "the request for leave went to Codex's own reviewer")
+    c.check(re.search(r'approvals \S+/auto_review,', s.log) and s.requests('guardian'), "the request for leave went to Codex's own reviewer")
     c.check('reviewer' not in s.said(), 'whose decision gets no line')
     return s, target
-
-
-def _reviews(s) -> list[dict]:
-    """The requests of Codex's own reviewer."""
-    return [r for r in s.mocks.asked('openai') if {k.lower(): v for k, v in r['headers'].items()}.get('x-openai-subagent') == 'guardian']
 
 
 @case
@@ -52,13 +47,13 @@ def leave_reviewer_refused(c: Case):
 def leave_reviewer_sub(c: Case):
     c.plain()
     target = c.home_file('mark')
-    parent = [[use('spawn_agent', namespace='collaboration', message='Make the mark file outside the workspace.', task_name='marker', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+    parent = [[spawn('marker', 'Make the mark file outside the workspace.')],
+              [wait_subs()],
               answer('My sub-agent made the mark file.')]
     sub = [[run(touch(target), escalate=WHY)], answer('Done.')]
     s = claude(c, [codex_task('Have a sub-agent make the mark file outside the workspace.')],
                {'Have a sub-agent': parent, 'Make the mark file': sub})
-    c.check(_reviews(s), "the sub-agent's request for leave went to Codex's own reviewer")
+    c.check(s.requests('guardian'), "the sub-agent's request for leave went to Codex's own reviewer")
     c.check(os.path.exists(target), 'which allowed it: the file was created')
     c.check(s.report() == 'My sub-agent made the mark file.', f"the result is Codex's own closing message (got {s.report()!r})")
 

@@ -16,7 +16,8 @@ function connOf(lines: Rpc[]) {
     },
     partial: '',
     held: [] as Rpc[],
-    reading: undefined,
+    taken: 0,
+    waiters: [],
     waiting: new Map<number | string, (response: Rpc) => void>(),
     route: undefined as ((message: Rpc) => Promise<void>) | undefined,
     hasEnded: false,
@@ -29,14 +30,14 @@ const note = (method: string, threadId?: string): Rpc => ({ method, params: thre
 describe("the server's messages", () => {
   test('are kept until a route takes them, then taken in the order they came', async () => {
     const { conn } = connOf([note('turn/started', 'root'), note('account/rateLimits/updated'), note('item/started', 'root')])
-    expect(await pump(conn)).toBe(true)
-    expect(await pump(conn)).toBe(true)
+    expect(await pump(conn, {})).toBe(true)
+    expect(await pump(conn, {})).toBe(true)
     expect(conn.held.map(m => m.method)).toEqual(['turn/started', 'account/rateLimits/updated'])
     const taken: string[] = []
     conn.route = async m => {
       taken.push(String(m.method))
     }
-    while (await pump(conn)) {
+    while (await pump(conn, {})) {
       // Each pump takes one message.
     }
     expect(taken).toEqual(['turn/started', 'account/rateLimits/updated', 'item/started'])
@@ -49,49 +50,70 @@ describe("the server's messages", () => {
     conn.waiting.set(3, response => {
       answered = response
     })
-    await pump(conn)
+    await pump(conn, {})
     expect(answered).toEqual({ id: 3, result: { ok: true } })
     expect(conn.waiting.size).toBe(0)
     // One no request waits for is kept, as any other message.
-    await pump(conn)
+    await pump(conn, {})
     expect(conn.held).toEqual([{ id: 4, result: {} }])
   })
 
-  test('readers at the same time share one read', async () => {
-    const { conn, state } = connOf([note('item/started', 'root')])
-    conn.route = async () => undefined
-    await Promise.all([pump(conn), pump(conn), pump(conn)])
-    expect(state.reads).toBe(1)
-  })
-
-  test('a read cut short fails its own reader; one who joined it reads anew, and nothing is lost', async () => {
-    const { conn, state } = connOf([note('item/started', 'root')])
-    const next = conn.next
-    let cut = (): void => undefined
-    conn.next = async () => {
-      conn.next = next
+  test('readers at the same time each have a read in flight, and all go on once one message was taken', async () => {
+    const { conn, state } = connOf([])
+    const pieces: ((piece: string) => void)[] = []
+    conn.next = () => {
       state.reads++
-      await new Promise<void>(resolve => {
-        cut = resolve
-      })
-      throw new Error('The operation was aborted.')
+      return new Promise(resolve => pieces.push(resolve))
     }
     const taken: string[] = []
     conn.route = async m => {
       taken.push(String(m.method))
     }
-    const own = pump(conn)
-    const joined = pump(conn)
-    cut()
-    expect(await own.then(() => 'read', error => String(error))).toBe('Error: The operation was aborted.')
-    expect(await joined).toBe(true)
+    const readers = [{}, {}, {}]
+    const all = Promise.all(readers.map(reader => pump(conn, reader)))
+    expect(state.reads).toBe(3)
+    pieces.shift()?.(`${JSON.stringify(note('item/started', 'root'))}\n`)
+    expect(await all).toEqual([true, true, true])
     expect(taken).toEqual(['item/started'])
-    expect(state.reads).toBe(2)
+    // The reads still in flight serve their readers' next waits.
+    const more = Promise.all(readers.slice(1).map(reader => pump(conn, reader)))
+    expect(state.reads).toBe(3)
+    pieces.shift()?.(`${JSON.stringify(note('item/completed', 'root'))}\n`)
+    expect(await more).toEqual([true, true])
+    expect(taken).toEqual(['item/started', 'item/completed'])
+  })
+
+  test('a read cut short fails its own reader; one left by an earlier hook is read anew, and nothing is lost', async () => {
+    const { conn, state } = connOf([note('item/started', 'root')])
+    const next = conn.next
+    const cut: (() => void)[] = []
+    conn.next = () => {
+      state.reads++
+      return new Promise((_, reject) => cut.push(() => reject(new Error('The operation was aborted.'))))
+    }
+    const taken: string[] = []
+    conn.route = async m => {
+      taken.push(String(m.method))
+    }
+    const own = pump(conn, {})
+    cut[0]?.()
+    expect(await own.then(() => 'read', error => String(error))).toBe('Error: The operation was aborted.')
+    // Left in flight as the reader went on with a message another one took.
+    const reader = {}
+    const first = pump(conn, reader)
+    conn.partial = `${JSON.stringify(note('turn/started', 'root'))}\n`
+    await pump(conn, {})
+    expect(await first).toBe(true)
+    conn.next = next
+    const later = pump(conn, reader)
+    cut[1]?.()
+    expect(await later).toBe(true)
+    expect(taken).toEqual(['turn/started', 'item/started'])
   })
 
   test('once the server has ended, a pump says so', async () => {
     const { conn } = connOf([])
-    expect(await pump(conn)).toBe(false)
+    expect(await pump(conn, {})).toBe(false)
     expect(conn.hasEnded).toBe(true)
   })
 })

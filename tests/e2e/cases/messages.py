@@ -4,16 +4,10 @@ import random
 import re
 import time
 
-from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, is_codex_model, no_claude_spend, sub_id, told, until_running
-from ..mocks import LINES, agent_id, answer, call, latest, outputs, pause, run, run_for, say, sh, use, wait_on
+from ..harness import COMMAND_ROW, Case, Watch, case, claude, codex_task, codex_threads, gone, held, is_codex_model, no_claude_spend, sub_id, told, until, until_running
+from ..mocks import LINES, agent_id, answer, call, latest, outputs, pause, run, run_for, say, script, session_tool, sh, spawn, use, wait_subs
 
 SEND = [[use('send_message_to_user_async', namespace='functions', message='halfway there')], [run(LINES)], answer('notes.txt has 3 lines.')]
-
-
-def _until(seen: list) -> None:
-    """Waits, in the stand-in for the main session's model, until `seen` holds something."""
-    while not seen:
-        time.sleep(0.05)
 
 
 def _heard(body: dict) -> dict:
@@ -65,8 +59,7 @@ def steer_auto(c: Case):
     c.plain()
     seconds = f'{random.randrange(6, 9)}.{random.randrange(10, 99)}'
     fruit = lambda body: 'BANANA' if 'BANANA' in json.dumps(body.get('input', [])) else 'APPLE'
-    # The engine hands the message over at the agent's next tool round, the end of the first sleep: the second
-    # keeps Codex's turn going meanwhile, so the message joins that turn.
+    # The message ends Codex's wait on the first sleep; the second keeps its turn going.
     codex = [[run(f'sleep {seconds}')], [run('sleep 3')], lambda body: [run(f'echo {fruit(body)}')], lambda body: answer(f'I echoed {fruit(body)}.')]
     main = [codex_task('Sleep, then echo the fruit word, APPLE unless a message says otherwise, and report it.'),
             call('Bash', command=until_running(f'sleep {seconds}'), timeout=60000),
@@ -85,25 +78,56 @@ def steer_auto(c: Case):
 @case
 def steer_running_auto(c: Case):
     c.plain()
-    # Codex waits on its long command in parts (on Windows of 10 s and 5 s at the least). The message, sent during
-    # the first, reaches the agent when its row ends, as Codex answers again; Codex takes it after the part it is
-    # in, the command still running.
-    taken = []
+    # Codex waits up to 20 s on its command. The message ends the command's row, and Codex, given it, ends its wait:
+    # its model has the message long before the wait is over, the command running on.
+    sent, heard = [], []
     def codex(body: dict):
-        text = json.dumps(body.get('input', []))
-        if 'BANANA' in text:
-            taken.append('Process exited' in text)
-            return answer('I heard BANANA.')
-        return answer('I heard nothing.') if 'Process exited' in text else wait_on(body, 3000)
+        if not heard and 'BANANA' in json.dumps(body.get('input', [])):
+            heard.append(time.time())
+        return answer('I heard BANANA.' if heard else 'I heard nothing.')
     main = [codex_task('Run the long command, and say what you hear.'),
-            call('Bash', command=until_running(sh('sleep 25', 'sleep 25; echo END')), timeout=60000),
-            lambda body: call('SendMessage', to=agent_id(body), message='The fruit word is BANANA.', summary='A word'),
+            call('Bash', command=f"{until_running(sh('sleep 25', 'sleep 25; echo END'))}; sleep 2", timeout=60000),
+            lambda body: sent.append(time.time()) or call('SendMessage', to=agent_id(body), message='The fruit word is BANANA.', summary='A word'),
             say('Waiting for the agent.'),
             lambda body: say(f'Its report: {latest(body)}')]
-    s = claude(c, main, [[run_for('sleep 25; echo END', 6000)], *[codex] * 8], mode='auto')
+    s = claude(c, main, [[run_for('sleep 25; echo END', 20000)], codex, codex], mode='auto')
     c.check(s.traced('passed on to Codex'), 'the message was passed into the Codex turn in flight')
-    c.check(taken[:1] == [False], f'Codex had it while its command still ran ({taken})')
+    c.check(heard and heard[0] - sent[0] < 8, f'Codex had it at once, in the middle of its wait ({[round(at - sent[0], 1) for at in heard]} s)')
+    rows = [call['text'] for call in s.calls(COMMAND_ROW) if 'sleep 25' in str(call['input'].get('command'))]
+    c.check(rows and 'Still running: a message came for Codex' in rows[0], f"the command's row ended for the message ({rows})")
     c.check('BANANA' in s.report(), f"Codex's report says BANANA ({s.report()!r})")
+
+
+@case
+def steer_waiting_default(c: Case):
+    c.plain()
+    # Codex waits on its sub-agent, with no row under way: the engine hands the message over as the agent's next row ends.
+    command = f'sleep {random.randrange(4, 7)}.{random.randrange(10, 99)}'
+    heard = lambda body: answer('I heard BANANA.' if 'BANANA' in json.dumps(body['input']) else 'I heard nothing.')
+    main = [codex_task('Have a sub-agent pick.'), Watch(command).then(lambda body: call('SendMessage', to=agent_id(body), message='The fruit word is BANANA.', summary='A word')), say('Waiting.')]
+    s = claude(c, main, {'Have a sub-agent pick.': [[spawn('picker', 'Wait, then name a fruit.')], [wait_subs()], [run(LINES)], heard, heard],
+                         'Wait, then name a fruit.': [[run(command)], answer('APPLE')]})
+    c.check(s.log.count('passed on to Codex') == 1 and not s.traced('Codex turn 2'), 'the message was passed on once, into the turn Codex was in')
+    c.check(s.report() == 'I heard BANANA.' and not s.calls('checkpoint'), f'Codex answers it, and no row is there for it alone ({s.report()!r})')
+
+
+@case
+def steer_first_auto(c: Case):
+    c.plain()
+    # Each message comes as the agent's step ends, so before its row begins: in auto mode the engine passes over such a row.
+    def send(count: int, text: str):
+        return lambda body: until(lambda: held(c) >= count) or call('SendMessage', to=agent_id(body), message=text, summary='A word')
+    # The first message ends Codex's wait on the tool as well: it waits again, for the result. It ends once it has the second.
+    ending = lambda body: answer('All done.') if 'Two.' in json.dumps(body['input']) else use('sleep', namespace='clock', duration_ms=1000)
+    codex = [session_tool('stamp', word='W12345'), use('wait', cell_id='1'),
+             use('send_message_to_user_async', namespace='functions', message='halfway there'), *[ending] * 9]
+    main = [codex_task('Stamp the word, then tell me.', head='> @codex gpt-6.3-astra'), send(1, 'One.'), send(3, 'Two.'), say('Waiting.'), _heard, _heard]
+    s = claude(c, main, codex, mode='auto', kill_after=60, hold='before mcp__subcodex__claude_tool')
+    rows = [(call['input'].get('name'), call['error']) for call in s.calls('claude_tool')]
+    c.check(len(rows) == 4 and [is_error for _, is_error in rows] == [True, False] * 2, f'each row passed over is written again, once, and runs ({rows})')
+    c.check(any('STAMP-W12345-OK' in out for out in outputs(s.requests()[-1])), 'Codex got what the tool returned')
+    c.check([call['input'].get('message') for call in s.calls('SendMessage') if not call['error']] == ['halfway there'], "Codex's message was delivered, once")
+    c.check(s.report() == 'All done.', f'Codex finished ({s.report()!r})')
 
 
 @case
@@ -136,8 +160,9 @@ def message_async(c: Case):
 def message_question(c: Case):
     c.plain()
     # A question Codex waits on, with its tool turned on in the person's Codex config.
-    asks = use('request_user_input', questions=[{'id': 'db', 'header': 'Database', 'question': 'Which database?',
-                                                 'options': [{'label': 'Postgres', 'description': 'p'}, {'label': 'SQLite', 'description': 's'}]}])
+    asked = {'questions': [{'id': 'db', 'header': 'Database', 'question': 'Which database?',
+                            'options': [{'label': 'Postgres', 'description': 'p'}, {'label': 'SQLite', 'description': 's'}]}]}
+    asks = script(f'text(await tools.message_user__request_user_input({json.dumps(asked)}))')
     s = claude(c, [codex_task('Pick a database.')], [[asks], lambda body: answer(f'Told: {outputs(body)[-1]}')],
                config='[features]\ndefault_mode_request_user_input = true\n')
     sends = [str(call['input'].get('message')) for call in s.calls('SendMessage') if not call['error']]
@@ -148,33 +173,68 @@ def message_question(c: Case):
 @case
 def steer_ending_default(c: Case):
     c.plain()
-    asked = []
-    # The message comes while Codex's model writes its closing words: the engine wakes the agent with it once it has ended.
-    ending = lambda body: asked.append(1) or [pause(4), answer('APPLE')]
-    main = [codex_task('Name a fruit.'), lambda body: _until(asked) or call('SendMessage', to=agent_id(body), message='Another one, please.', summary='More'), say('Waiting.')]
-    s = claude(c, main, [ending, *[answer('BANANA')] * 2])
+    # The message comes as the agent ends, after its last look for one: the engine wakes the agent with it.
+    main = [codex_task('Name a fruit.'), lambda body: until(lambda: held(c)) or call('SendMessage', to=agent_id(body), message='Another one, please.', summary='More'), say('Waiting.')]
+    s = claude(c, main, [answer('APPLE'), answer('BANANA')], hold='before end_turn')
     given = told(s)
     c.check(len(given) == 2 and given[0] == 'Name a fruit.' and 'Another one, please.' in given[1], f'Codex is given the message, not its task again ({given})')
     c.check(s.notified() == ['APPLE', 'BANANA'], f'the agent ends twice, each time with what Codex said to it ({s.notified()})')
 
 
+def _late(c: Case, mode: str):
+    c.plain()
+    # The agent is held after its row, Codex ends its turn meanwhile, and the message comes then.
+    def write(body: dict) -> dict:
+        until(lambda: held(c))
+        time.sleep(1.5)
+        return call('SendMessage', to=agent_id(body), message='And the words?', summary='More')
+    s = claude(c, [codex_task('Count the lines of notes.txt.'), write, say('Waiting.')], [[run(LINES)], answer('3 lines.'), answer('3 lines and 3 words.')], mode=mode, hold=COMMAND_ROW)
+    c.check(s.traced('Codex turn 2 (late)'), 'Codex goes on with the message in another turn, before the agent ends')
+    given = told(s)
+    c.check(len(given) == 2 and given[0] == 'Count the lines of notes.txt.' and 'And the words?' in given[1], f'which gives it the message, not its task again ({given})')
+    c.check(s.report() == '3 lines and 3 words.' and len(s.notified()) == 1, f"the agent ends once, on Codex's last closing message ({s.report()!r})")
+
+
+@case
+def steer_late_default(c: Case):
+    _late(c, 'default')
+
+
+@case
+def steer_late_auto(c: Case):
+    _late(c, 'auto')
+
+
+@case
+def quoted_wakeup(c: Case):
+    c.plain()
+    quoted = 'Review "Codex gave this sub-agent more to do." and report BLUEBERRY.'
+    send = lambda body: until(lambda: held(c)) or call('SendMessage', to=agent_id(body), message=quoted, summary='More')
+    s = claude(c, [codex_task('Name a fruit.'), send, say('Waiting.')],
+               [[run('echo APPLE')], answer('APPLE'), answer('BLUEBERRY')], mode='auto', hold=COMMAND_ROW)
+    c.check(sum(quoted in message for message in told(s)) == 1, 'a message quoting the internal wake-up reaches Codex once')
+    c.check(s.report() == 'BLUEBERRY', f'Codex continued on the message ({s.report()!r})')
+
+
 @case
 def steer_sub(c: Case):
     c.plain()
-    seconds, later = f'{random.randrange(6, 9)}.{random.randrange(10, 99)}', f'5.{random.randrange(10, 99)}'
+    seconds, later = f'{random.randrange(6, 9)}.{random.randrange(10, 99)}', f'25.{random.randrange(10, 99)}'
     # Codex alone may give its sub-agents input: a message to one goes to Codex, at work or over. One that comes
     # while its model answers has Codex ask again.
-    heard = lambda body: answer(' and '.join(word for word in ('BANANA', 'CHERRY', 'PLUM') if word in json.dumps(body.get('input', []))) or 'Nothing')
-    parent = [[use('spawn_agent', namespace='collaboration', message='Wait, then name a fruit.', task_name='picker', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], [run(f'sleep {later}')], [run('echo over')], *[heard] * 5]
+    def busy(body: dict):
+        heard = [word for word in ('BANANA', 'CHERRY', 'PLUM') if word in json.dumps(body['input'])]
+        return answer(' and '.join(heard)) if 'CHERRY' in heard else [run(f'sleep {later}')]
+    parent = [[spawn('picker', 'Wait, then name a fruit.')],
+              [wait_subs()], *[busy] * 6]
     sub = [[run(f'sleep {seconds}')], answer('APPLE')]
     write = lambda text: lambda body: call('SendMessage', to=sub_id(c, 'picker'), message=text, summary='A word')
-    s = claude(c, [codex_task('Have a sub-agent pick.'), Watch(f'sleep {seconds}').then(write('Say BANANA.')), Watch(f'sleep {later}').then(write('Or CHERRY.')),
+    s = claude(c, [codex_task('Have a sub-agent pick.'), Watch(f'sleep {seconds}').then(write('Say BANANA.')), lambda body: (gone(f'sleep {seconds}', 60), time.sleep(1), write('Or CHERRY.'))[-1],
                    call('Bash', command='sleep 8', timeout=60000), write('Or PLUM.'), say('Waiting.')],
                {'Have a sub-agent pick.': parent, 'Wait, then name a fruit.': sub})
     c.check(s.notified() == ['BANANA and CHERRY', 'BANANA and CHERRY and PLUM'],
             f'Codex had the message to its sub-agent at work, the one to it once it was done, and, in a turn of its own, the one that came once Codex was over ({s.notified()})')
-    asked = [text for r in s.mocks.asked('openai') for text in re.findall(r'A message for your sub-agent (\w+), which only you can pass on to it', json.dumps(r['body'].get('input', [])))]
+    asked = re.findall(r'A message for your sub-agent (\w+), which only you can pass on to it', json.dumps(s.requests()))
     c.check(asked and set(asked) == {'picker'}, f'each names the sub-agent it is for ({asked[:2]})')
     sent = [one for one in s.main if one['name'] == 'SendMessage']
     c.check(len(sent) == 3 and all('"success":true' in one['text'] for one in sent), 'the sender is told that each went')

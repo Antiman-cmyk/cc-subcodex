@@ -21,6 +21,7 @@ describe('what the agent has been told', () => {
     const said =
       'The user sent a new message while you were working:\nHow long now?\n\nAddress the message above as you continue this turn.'
     expect(rowText([{ type: 'text', text: `<system-reminder>\n${said}\n</system-reminder>` }])).toBe(said)
+    expect(rowText([{ type: 'text', text: `<system-reminder id="3f">\n${said}\n</system-reminder id="3f">` }])).toBe(said)
     expect(rowText([{ type: 'text', text: said }, { type: 'image' }])).toBe(said)
   })
 

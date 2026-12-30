@@ -1,14 +1,16 @@
-"""The mod's own housekeeping: `/subcodex` and its cleaning, the pid files of servers no longer running, the
-agent records."""
+"""The mod's own housekeeping: `/subcodex` and its cleaning, the usage limits, the pid files of servers no longer
+running, the agent records; what is said where Codex or PowerShell 7 is not found."""
 import glob
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 
 from .. import host
 from ..harness import Case, case, claude, codex_task
-from ..mocks import LINES, answer, run, say
+from ..mocks import LINES, answer, limits, run, say
 
 
 def _pid_file(c: Case, name: str, pid: int) -> str:
@@ -26,6 +28,35 @@ def _ended() -> int:
     return done.pid
 
 
+def _path_without(program: str) -> str:
+    """The PATH, less the folders that hold `program`."""
+    return os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and not shutil.which(program, path=d))
+
+
+@case
+def upkeep_without_codex(c: Case):
+    if host.WINDOWS:
+        return c.skip("on Windows the mod also looks on the PATH of the system's settings, which a case leaves alone")
+    c.plain()
+    hidden = {'PATH': _path_without('codex')}
+    shown = claude(c, [], prompt='/subcodex', env=hidden).result
+    c.check('Codex: not found on your ' in shown, f'`/subcodex` says that Codex is not found ({shown[:200]!r})')
+    s = claude(c, [codex_task('Count the lines of notes.txt.')], env=hidden)
+    c.check('Codex did not start.' in s.report() and 'check that the Codex CLI is installed' in s.report(), f"so does the agent's result ({s.report()[:200]!r})")
+
+
+@case
+def upkeep_limits(c: Case):
+    c.plain()
+    s = claude(c, [codex_task('Count the lines of notes.txt.')], [[limits(91.6, 40), run(LINES)], [limits(95, 41), answer('notes.txt has 3 lines.')]])
+    lines = [line for line in s.said().split('[Codex ') if line.startswith('usage limit')]
+    c.check(len(lines) == 1 and lines[0].startswith('usage limit nearly used up: 92% of the 5-hour limit used, starts over '),
+            f'a usage limit nearly used up is a line, once; one that is not has none ({lines})')
+    shown = claude(c, [], prompt='/subcodex').result
+    c.check(re.search(r'Usage limits, as Codex last said them \(.*\): 95% of the 5-hour limit used, starts over .*; 41% of the weekly limit used, starts over ', shown),
+            f'`/subcodex` shows both, as Codex last said them ({shown[:600]!r})')
+
+
 @case
 def upkeep_without_pwsh(c: Case):
     """On Windows the mod's own work runs in PowerShell 7: without it, `/subcodex` and an agent say so."""
@@ -34,8 +65,7 @@ def upkeep_without_pwsh(c: Case):
     c.plain()
     # No PowerShell 7: no folder on the PATH holds `pwsh.exe`, and the Microsoft Store's is not found through a
     # LOCALAPPDATA of the case's own.
-    path = os.pathsep.join(d for d in os.environ.get('PATH', '').split(os.pathsep) if d and not os.path.exists(os.path.join(d, 'pwsh.exe')))
-    hidden = {'PATH': path, 'LOCALAPPDATA': f'{c.folder}.local'}
+    hidden = {'PATH': _path_without('pwsh'), 'LOCALAPPDATA': f'{c.folder}.local'}
     os.makedirs(hidden['LOCALAPPDATA'], exist_ok=True)
     shown = claude(c, [], prompt='/subcodex', env=hidden).result
     c.check('PowerShell 7 (`pwsh`), which was not found' in shown and 'Nothing on disk was looked at or removed' in shown,

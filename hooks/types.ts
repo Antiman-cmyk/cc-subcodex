@@ -68,8 +68,12 @@ export type Run = {
   isCut: boolean
   /** tool_use_id of a row not answered yet -> what it shows. */
   rows: Map<string, Ev>
-  /** How many times Codex's model was heard in a response: once more, and Codex waits on no earlier command. */
+  /** Output of commands whose row is not answered yet, by Codex item. */
+  early: Map<string, string>
+  /** How many times Codex's model was heard in a response. */
   responses: number
+  /** Aborted once a message to the agent is queued: its row ends, which is when the engine hands it over (`hear`). */
+  mail: AbortController
   /** Codex item -> how its command ended, until the command's row shows it. */
   ends: Map<string, Extract<Ev, { t: 'cmd_done' }>>
   /** Codex item -> command line, of commands whose row ended while they ran: their end is a row of its own. */
@@ -85,9 +89,7 @@ export type Thread = {
   id: string
   /** Its turn in flight. */
   turnId: string | undefined
-  /** How many tokens its context held at its last request, as Codex reports. */
-  contextTokens: number | undefined
-  /** The same, before the context was compacted: the size a compaction starts from. */
+  /** How many tokens its context held at its last request, as Codex reports: the size a compaction starts from. */
   asked: number | undefined
 }
 
@@ -133,8 +135,11 @@ export type Conn = {
   partial: string
   /** Messages read before there was anything to take them, in order. */
   held: Rpc[]
-  /** The read of the server's output in flight, which every reader waits for. */
-  reading: Promise<boolean> | undefined
+  /** The message on its way to where it goes, and how many have been taken there. */
+  taking: Promise<void> | undefined
+  taken: number
+  /** What has each reader that waits look again. */
+  waiters: (() => void)[]
   /** Requests waiting for their response, by id. */
   waiting: Map<number | string, (response: Rpc) => void | Promise<void>>
   /** What takes the server's messages: the route of the agent's Codex turn in flight or last, once its thread is open. */
@@ -173,13 +178,13 @@ export type Agent = {
   /** The Codex turn in flight, if one is. */
   run: Run | undefined
   /**
-   * What the next step does after a Codex turn has ended. It closes the agent's
-   * turn: `deliver` makes the native closing call; `delivered` means that call
-   * did not end the turn. Or it starts another Codex turn: for messages sent as
-   * the last one ended, which Codex has not taken in (`late`), or as a
-   * SubagentStop hook kept the agent from ending (`hook`, `hookOutput`).
+   * Why there is a next step after a Codex turn has ended: the native closing
+   * call did not end the agent's turn (`delivered`); or another Codex turn is to
+   * start, for messages sent as the last one ended, which Codex has not taken in
+   * (`late`), or as a SubagentStop hook kept the agent from ending (`hook`,
+   * `hookOutput`).
    */
-  after: 'deliver' | 'delivered' | 'late' | 'hook' | undefined
+  after: 'delivered' | 'late' | 'hook' | undefined
   /** The output of the SubagentStop hook that last kept the agent from ending. */
   hookOutput: string
   /** The agent turn under way (`turnId`); undefined between turns. */

@@ -53,11 +53,16 @@ def _shell_runs(command: str, listed: list[dict]) -> bool:
                for one in listed)
 
 
+def _begins(command: str) -> str:
+    """The pattern `pgrep` finds a process that runs `command` by."""
+    return '^' + command.replace('.', '[.]')
+
+
 def running(command: str) -> bool:
     """Whether a process runs `command`: its command line starts with it, or on Windows Codex's PowerShell runs it."""
     if WINDOWS:
         return _shell_runs(command, processes())
-    return bool(subprocess.run(['pgrep', '-f', f'^{command}'], capture_output=True).stdout.strip())
+    return bool(subprocess.run(['pgrep', '-f', _begins(command)], capture_output=True).stdout.strip())
 
 
 def until_running(command: str) -> str:
@@ -65,7 +70,7 @@ def until_running(command: str) -> str:
     if WINDOWS:
         python, script = (path.replace('\\', '/') for path in (PYTHON, os.path.abspath(__file__)))
         return f"'{python}' -X utf8 '{script}' '{command}' >/dev/null"
-    return f"until pgrep -f '^{command}' >/dev/null; do sleep 2; done"
+    return f"until pgrep -f '{_begins(command)}' >/dev/null; do sleep 2; done"
 
 
 def leftovers(sessions: list[list], since: float, root: str) -> list[str]:

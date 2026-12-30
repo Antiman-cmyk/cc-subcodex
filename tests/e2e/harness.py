@@ -124,6 +124,11 @@ class Session:
     def said(self, rows=None) -> str:
         return '\n'.join(r['text'] for r in (self.rows if rows is None else rows) if r['kind'] == 'text')
 
+    def streamed(self, text: str) -> int:
+        """How many messages of the session's agents with this text the session gave the app that runs it."""
+        return sum(text in line for line in open(os.path.join(self.folder, 'out.jsonl'), errors='ignore')
+                   if '"type":"assistant"' in line and '"parent_tool_use_id":"' in line)
+
     def report(self) -> str:
         """The agent's result: its hand-back's message, else the result its last notification gives."""
         backs = self.calls('SubagentHandback')
@@ -137,6 +142,11 @@ class Session:
                 for line in open(path, encoding='utf-8') if '"queue-operation"' in line]
         return [one.strip() for row in rows if row.get('operation') == 'enqueue'
                 for one in re.findall(r'<result>(.*?)</result>', str(row.get('content')), re.S)]
+
+    def requests(self, by: str | None = None) -> list[dict]:
+        """The requests Codex's models got, in order: every one, or those by Codex itself (`''`) or its reviewer (`guardian`)."""
+        return [r['body'] for r in self.mocks.asked('openai') if r['path'].endswith('/responses')
+                and by in (None, next((value for name, value in r['headers'].items() if name.lower() == 'x-openai-subagent'), ''))]
 
     def traced(self, text: str) -> bool:
         return f'subcodex: {text}' in self.log or text in self.log
@@ -174,14 +184,17 @@ def _text(content) -> str:
 
 def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tuple = (), resume: str | None = None,
            timeout: int = 300, kill_after: float | None = None, kill_when=None, config: str = '', reviewer: str = 'allow',
-           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100, reload_when=None) -> Session:
+           live: bool = False, prompt: str = 'Go.', env: dict | None = None, codex_input: int = 100, reload_when=None, hold: str = '',
+           stop_task_when=None) -> Session:
     """One headless session in the case's folder and home, its model requests answered by `main`, Codex's by
     `codex` (mocks.py), and Codex's reviewer's with `reviewer`; each of Codex's responses reports `codex_input` tokens in.
     `config` is more of the home's Codex config.
     `live`: Codex's requests go to OpenAI instead, on the person's own Codex login (live cases only).
     `prompt` is what the session is given, such as a slash command. The session's process is killed alone
     `kill_after` seconds in, or once `kill_when()` is true. `env` is set over the session's environment.
-    Once `reload_when()` is true the session loads the mod again, changed: a copy of it in the case's home."""
+    Once `reload_when()` is true the session loads the mod again, changed: a copy of it in the case's home.
+    `stop_task_when()` gives the task id for an SDK stop, or None to keep waiting.
+    `hold` names a tool, `before <tool>` or `before end_turn`: an agent is held there for 3 s, each time (`held`)."""
     os.makedirs(c.folder, exist_ok=True)
     os.makedirs(f'{c.home}/.codex', exist_ok=True)
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
@@ -209,20 +222,21 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
             env.update({'USERPROFILE': c.home, 'APPDATA': f'{c.home}/AppData/Roaming', 'CLAUDE_CODE_USE_POWERSHELL_TOOL': '1'})
         else:
             env.update({'SHELL': os.environ.get('SHELL', '/bin/zsh'), 'TMPDIR': os.environ.get('TMPDIR', '/tmp')})
-        env.update(more_env)
+        env.update({'SUBCODEX_TEST_HOLD': hold, **more_env})
         mod = c.home_file('mod') if reload_when else MOD
         if reload_when:
             shutil.copytree(MOD, mod, ignore=shutil.ignore_patterns('.git', 'tests'))
-        cmd = [CLAUDE, '-p', *(['--input-format', 'stream-json'] if reload_when else [prompt]), '--plugin-dir', mod, '--plugin-dir', FIXTURE, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
+        controlled = reload_when or stop_task_when
+        cmd = [CLAUDE, '-p', *(['--input-format', 'stream-json'] if controlled else [prompt]), '--plugin-dir', FIXTURE, '--plugin-dir', mod, '--model', 'claude-haiku-5-5', '--permission-mode', mode,
                '--output-format', 'stream-json', '--verbose', '--debug-file', os.path.join(c.folder, 'debug.log'),
                *(['--resume', resume] if resume else []), *extra]
         with open(os.path.join(c.folder, 'out.jsonl'), 'w') as out, open(os.path.join(c.folder, 'err.txt'), 'w') as err:
             began = time.time()
-            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.PIPE if reload_when else subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
+            proc = subprocess.Popen(cmd, cwd=c.folder, env=env, stdin=subprocess.PIPE if controlled else subprocess.DEVNULL, stdout=out, stderr=err, **host.popen_options())
             session = [proc.pid, began, math.inf]
             SESSIONS.append(session)
-            if reload_when:
-                _reload(proc, prompt, mod, reload_when, time.time() + timeout)
+            if controlled:
+                _control(proc, prompt, mod, controlled, time.time() + timeout, stop_task_when is not None)
             if kill_when:
                 deadline = time.time() + timeout
                 while proc.poll() is None and time.time() < deadline and not kill_when():
@@ -244,26 +258,49 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
     hosts = sorted({name for name in re.findall(r'https?://([A-Za-z0-9.-]+)', s.log) if name not in ('127.0.0.1', 'localhost')
                     and not (live and any(name == one or name.endswith(f'.{one}') for one in LIVE_HOSTS))})
     c.check(not hosts, f'no request left the machine{", but to OpenAI" if live else ""} ({hosts[:3]})')
-    notes = [text[:200] for at in range(len([r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')])) for text in told(s, at) if '<system-reminder' in text]
+    c.check(not s.mocks.not_offered, f"Codex's model is offered every tool the case has it call ({sorted(s.mocks.not_offered)} not)")
+    notes = [text[:200] for at in range(len(s.requests())) for text in told(s, at) if '<system-reminder' in text]
     c.check(not notes, f'nothing the engine tells its own agents is told to Codex ({notes[:1]})')
     return s
 
 
-def _reload(proc, prompt: str, mod: str, when, deadline: float) -> None:
-    """Gives the session its prompt and, once `when()` is true, has it load the mod again, a file of it changed."""
+def _control(proc, prompt: str, mod: str, when, deadline: float, stop_task: bool) -> None:
+    """Give the session its prompt, then request a stop by task id or reload a changed copy."""
     write = lambda message: proc.stdin.write(f'{json.dumps(message)}\n'.encode()) and proc.stdin.flush()
     write({'type': 'user', 'message': {'role': 'user', 'content': prompt}, 'parent_tool_use_id': None, 'session_id': ''})
-    while proc.poll() is None and time.time() < deadline and not when():
+    while proc.poll() is None and time.time() < deadline:
+        value = when()
+        if value:
+            if stop_task:
+                req = {'subtype': 'stop_task', 'task_id': value}
+            else:
+                with open(os.path.join(mod, 'hooks', 'log.ts'), 'a', encoding='utf-8') as file:
+                    file.write('// Changed.\n')
+                req = {'subtype': 'reload_plugins'}
+            write({'type': 'control_request', 'request_id': req['subtype'], 'request': req})
+            break
         time.sleep(0.02)
-    with open(os.path.join(mod, 'hooks', 'log.ts'), 'a', encoding='utf-8') as file:
-        file.write('// Changed.\n')
-    write({'type': 'control_request', 'request_id': 'reload', 'request': {'subtype': 'reload_plugins'}})
     proc.stdin.close()
+
+
+def until(is_so) -> None:
+    """Waits, in a step of a script, until `is_so()`, for a minute at most."""
+    deadline = time.time() + 60
+    while not is_so() and time.time() < deadline:
+        time.sleep(0.05)
+
+
+def held(c: 'Case') -> int:
+    """How many times an agent of the case's session has been held (`claude`'s `hold`)."""
+    try:
+        return int(open(f'{c.home}/held').read() or 0)
+    except FileNotFoundError:
+        return 0
 
 
 def told(s: Session, at: int = -1) -> list[str]:
     """What Codex had been told by its last request (or that at `at`), oldest first: the messages given to it, without the context it adds."""
-    bodies = [r['body'] for r in s.mocks.asked('openai') if r['path'].endswith('/responses')] or [{'input': []}]
+    bodies = s.requests() or [{'input': []}]
     texts = [_text(item.get('content')) for item in bodies[at]['input'] if item.get('type') == 'message' and item.get('role') == 'user']
     return [text for text in texts if '<environment_context>' not in text]
 
@@ -317,6 +354,32 @@ def codex_task(prompt: str, model: str = CODEX, effort: str = 'low', head: str =
     """The main session's Agent call for a Codex agent, as a model would make it; `head` is the `@codex` quote it begins with."""
     first = head or f'> @codex {model} {effort}'
     return call('Agent', description='A test task', prompt=f'{first}\n\n{prompt}' if prompt else first, subagent_type='subcodex:codex', **more)
+
+
+HOOK_SAYS = 'Also count the words of notes.txt.'
+
+
+def blocking_hook(c: 'Case') -> str:
+    """Puts a SubagentStop hook in the person's settings that, once, keeps an agent from ending, saying HOOK_SAYS;
+    returns the file where each run of it records what it was given."""
+    os.makedirs(f'{c.home}/.claude', exist_ok=True)
+    script, kept, mark = (os.path.join(c.home, name).replace('\\', '/') for name in ('stop_hook.py', 'stop-hook.jsonl', 'stop-hook-blocked'))
+    open(script, 'w').write(
+        'import json, sys\n'
+        f'open({kept!r}, "a", encoding="utf-8").write(json.dumps(json.load(sys.stdin)) + "\\n")\n'
+        'try:\n'
+        f'    open({mark!r}, "x").close()\n'
+        'except FileExistsError:\n'
+        '    sys.exit(0)\n'
+        f'print({json.dumps(json.dumps({"decision": "block", "reason": HOOK_SAYS}))})\n')
+    hook = {'type': 'command', 'command': f'{"python" if shutil.which("python") else "python3"} "{script}"'}
+    json.dump({'hooks': {'SubagentStop': [{'hooks': [hook]}]}}, open(f'{c.home}/.claude/settings.json', 'w'))
+    return kept
+
+
+def hook_runs(kept: str) -> list:
+    """What each run of the hook was given as the agent's last message."""
+    return [json.loads(line).get('last_assistant_message') for line in open(kept, encoding='utf-8')] if os.path.exists(kept) else []
 
 
 # ---------------------------------------------------------------- a case

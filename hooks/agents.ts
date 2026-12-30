@@ -130,13 +130,13 @@ export async function agentOf($: EngineInterface, agentId: string, model = ''): 
   return agent
 }
 
-/** A row's text as the agent reads it, without the engine's `<system-reminder>` wrapper. */
+/** A row's text as the agent reads it, without the engine's `<system-reminder>` wrapper, which may have an id. */
 export function rowText(content: readonly { type: string; text?: string }[]): string {
   const text = content
     .map(block => (block.type === 'text' ? (block.text ?? '') : ''))
     .join('\n')
     .trim()
-  return text.replace(/^<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>$/, '$1')
+  return text.replace(/^<system-reminder( id="[^"]*")?>\s*([\s\S]*?)\s*<\/system-reminder\1>$/, '$2')
 }
 
 /** Whether a user row is something said to the agent, not text the host adds. */

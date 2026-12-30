@@ -1,4 +1,4 @@
-"""Codex at work: a fix, what it shows of its own doings, what context it is given."""
+"""Codex at work: a fix, commands that run on, what it shows of its own doings, what context it is given."""
 import glob
 import json
 import os
@@ -12,7 +12,7 @@ import zlib
 
 from .. import host
 from ..harness import COMMAND_ROW, CODEX, MOD, Case, case, claude, codex_task, codex_threads, no_claude_spend, reported
-from ..mocks import LINES, agent_id, answer, call, metadata, note, patch, pause, run, run_for, say, search, sh, touch, use, wait_on
+from ..mocks import LINES, agent_id, answer, call, metadata, note, offered, patch, pause, run, run_for, say, script, search, sh, spawn, touch, use, wait_on, wait_subs
 
 FIX = ('*** Begin Patch\n*** Update File: cart.py\n@@\n def total(prices, coupon):\n'
        '-    prices = [p * (1 - coupon) for p in prices]\n     return sum(prices) * (1 - coupon)\n*** End Patch\n')
@@ -37,7 +37,7 @@ def fix_auto(c: Case):
     c.check(agents and all(agent.endswith(f'(subcodex; {version})') for agent in agents),
             f"Codex was told the mod's version from plugin.json ({sorted(agents)[:1]})")
     # Each of Codex's requests is answered with 100 tokens in and 10 out (mocks.py).
-    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
+    requests = s.requests()
     c.check(reported(s) == {f'{CODEX}-subcodex': [100 * len(requests), 10 * len(requests)]},
             f"the agent's rows report the tokens of each of Codex's {len(requests)} requests once, under its model ({reported(s)})")
     no_claude_spend(c, s)
@@ -56,7 +56,7 @@ def context_default(c: Case):
     # Context of the person's own Codex that Codex inside the mod must not get.
     own = '[mcp_servers.heron_server]\ncommand = "node"\n\n[plugins."heron-docs@openai"]\nenabled = true\n'
     s = claude(c, [codex_task('Say what you were given.')], [answer('Noted.')], config=own)
-    first = json.dumps(s.mocks.asked('openai')[0]['body']) if s.mocks.asked('openai') else ''
+    first = json.dumps(s.requests()[:1])
     for word in ('KESTREL-7', 'PLOVER-3', 'WREN-5'):
         c.check(word in first, f"Claude's instruction files reach Codex, with imports and rules: `{word}`")
     c.check('heron-ledger' in first, "Claude's skills reach Codex")
@@ -76,7 +76,7 @@ def context_excluded(c: Case):
     os.makedirs(f'{c.home}/.claude', exist_ok=True)
     json.dump({'claudeMdExcludes': ['**/CLAUDE.md']}, open(f'{c.home}/.claude/settings.json', 'w'))
     s = claude(c, [codex_task('Say what you were given.')], [answer('Noted.')])
-    asked = json.dumps([r['body'] for r in s.mocks.asked('openai')])
+    asked = json.dumps(s.requests())
     c.check('Say what you were given.' in asked and 'KESTREL-7' not in asked, 'an instruction file the settings exclude does not reach Codex')
 
 
@@ -98,8 +98,7 @@ def context_elsewhere(c: Case):
     s = claude(c, [codex_task('Say what you were given.', isolation='worktree'),
                    codex_task('Say what you were given.', head=f'> @codex {CODEX}\n> {elsewhere}')],
                [answer('Noted.'), answer('Noted.')])
-    asked = [json.dumps(r['body']) for r in s.mocks.asked('openai')
-             if r['path'].endswith('/responses') and 'x-openai-subagent' not in {k.lower() for k in r['headers']}]
+    asked = [json.dumps(body) for body in s.requests()]
     c.check(len(asked) == 2, f'each agent asked Codex once ({len(asked)})')
     named = json.dumps(os.path.normpath(elsewhere))[1:-1]
     asked.sort(key=lambda text: named in text)
@@ -194,19 +193,40 @@ def long_command_default(c: Case):
 @case
 def background_command_default(c: Case):
     c.plain()
-    # Codex stops waiting on its command after 2 s (on Windows after 10 s at the least) and answers again, then
+    # Codex stops waiting on its command after 2 s (on Windows after 10 s at the least) and says something, then
     # waits on it to its end.
     command = sh('for i in 1 2 3; do echo tick $i; sleep 2; done; echo END', '1..3 | ForEach-Object { echo "tick $_"; Start-Sleep -Seconds 6 }; echo END')
-    s = claude(c, [codex_task('Tick three times.')], [[run_for(command, 2000)], lambda body: wait_on(body, 30000), answer('Ticked.')])
+    s = claude(c, [codex_task('Tick three times.')], [[run_for(command, 2000)], lambda body: [note('It ticks.'), *wait_on(body, 30000)], answer('Ticked.')])
     rows = [call for call in s.calls(COMMAND_ROW) if 'tick' in str(call['input'].get('command'))]
     c.check(len(rows) == 2, f'the command has two rows ({rows})')
     if len(rows) != 2:
         return
     first, end = rows
     c.check(first['error'] is False and 'Still running: Codex went on' in first['text'] and 'END' not in first['text'],
-            f"the first ends once Codex answers again, before the command ends ({first['text']!r})")
+            f"the first ends once Codex says something, before the command ends ({first['text']!r})")
     c.check(end['input'].get('description') == "How Codex's command ended" and end['error'] is False and 'tick 3' in end['text'] and 'END' in end['text'],
             f"the second shows how it ended, with all its output ({end})")
+    c.check(s.report() == 'Ticked.', f"the result is Codex's closing message ({s.report()!r})")
+
+
+@case
+def waited_command_default(c: Case):
+    c.plain()
+    # Codex looks at its running command once more (for 5 s at the least), says something, then waits on it to its end.
+    command = sh('for i in 1 2 3 4 5 6 7 8 9 10 11; do echo tick $i; sleep 2; done; echo END',
+                 '1..6 | ForEach-Object { echo "tick $_"; Start-Sleep -Seconds 6 }; echo END')
+    s = claude(c, [codex_task('Tick for a while.')],
+               [[run_for(command, 2000)], lambda body: wait_on(body, 5000),
+                lambda body: [note('It still ticks.'), *wait_on(body, 60000)], answer('Ticked.')])
+    rows = [call for call in s.calls(COMMAND_ROW) if 'tick' in str(call['input'].get('command'))]
+    c.check(len(rows) == 2, f'the command has two rows ({rows})')
+    if len(rows) != 2:
+        return
+    first, again = rows
+    c.check('Still running: Codex went on' in first['text'] and 'tick 3' in first['text'] and 'END' not in first['text'],
+            f"the first stays while Codex only looks at the command, and ends once Codex says something ({first['text']!r})")
+    c.check(str(again['input'].get('description')).startswith('Wait for ') and again['error'] is False and 'END' in again['text'],
+            f'the command gets a row again when nothing else comes, which shows how it ended ({again})')
     c.check(s.report() == 'Ticked.', f"the result is Codex's closing message ({s.report()!r})")
 
 
@@ -215,10 +235,10 @@ def outputs_default(c: Case):
     c.plain()
     _red_png(f'{c.folder}/red.png')
     image = os.path.realpath(f'{c.folder}/red.png')
-    parent = [[note('I am about to look at the image, wait a second, and have a sub-agent count the lines.'), use('view_image', path=image)],
+    parent = [[note('I am about to look at the image, wait a second, and have a sub-agent count the lines.'), script(f'image(await tools.view_image({json.dumps({"path": image})}))')],
               [use('sleep', namespace='clock', duration_ms=1000)],
-              [use('spawn_agent', namespace='collaboration', message='Run wc -l notes.txt.', task_name='counter', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+              [spawn('counter', 'Run wc -l notes.txt.')],
+              [wait_subs()],
               answer('red, 3')]
     sub = [[run(LINES)], answer('notes.txt has 3 lines.')]
     s = claude(c, [codex_task('Look at red.png, wait, count the lines of notes.txt with a sub-agent.')],
@@ -260,16 +280,15 @@ def held_default(c: Case):
 @case
 def fast_default(c: Case):
     c.plain()
-    parent = [[use('spawn_agent', namespace='collaboration', message='Count the lines of notes.txt.', task_name='counter', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)],
+    parent = [[spawn('counter', 'Count the lines of notes.txt.')],
+              [wait_subs()],
               answer('Counted.')]
     sub = [[run(LINES)], answer('notes.txt has 3 lines.')]
     s = claude(c, [codex_task('Count the lines of notes.txt with a sub-agent.', head=f'> @codex {CODEX} fast')],
                {'with a sub-agent': parent, 'Count the lines of notes.txt.': sub})
     c.check(s.report() == 'Counted.', f"the result is Codex's own closing message (got {s.report()!r})")
-    requests = [r for r in s.mocks.asked('openai') if r['path'].endswith('/responses')]
-    tiers = [(r['body'].get('service_tier'), 'x-openai-subagent' in {k.lower() for k in r['headers']}) for r in requests]
-    c.check(any(sub for _, sub in tiers) and all(tier == 'priority' for tier, _ in tiers),
+    tiers = [body.get('service_tier') for body in s.requests()]
+    c.check(len(tiers) > len(s.requests('')) and set(tiers) == {'priority'},
             f"Codex's requests, its sub-agent's too, ask for the Fast tier ({tiers})")
 
 
@@ -287,7 +306,7 @@ def persistent_effort(c: Case):
     # The agent types are listed in the main session's first request, one line each.
     listed = re.search(r'- subcodex:codex: (.*?)\\n', json.dumps(s.mocks.asked('anthropic')[0]['body']))
     told = listed.group(1) if listed else ''
-    c.check('The level `persistent`, on gpt-long,' in told and 'gpt-hidden' not in told,
+    c.check('The level `persistent`, on gpt-long, has Codex' in told and 'gpt-hidden' not in told,
             "the agent's description names persistent effort on the listed models that offer it")
     c.check('the overall goal, what Codex is to deliver, and the criteria' in told,
             "it tells Claude to agree on the goal, the delivery and its criteria before such a task")
@@ -295,7 +314,7 @@ def persistent_effort(c: Case):
     c.check(threads and all(t['effort'] == 'persistent' for t in threads), f"Codex ran at persistent effort ({[t['effort'] for t in threads]})")
 
 
-# The tools Codex 0.179 offers the models of its catalog, by name (a tool with none by its type), in their namespace
+# The tools Codex offers the models of its catalog, by name (a tool with none by its type), in their namespace
 # where it is not `functions`; code mode's `exec` lists more, named alike. A tool not here fails `offered_tools`.
 KNOWN_TOOLS = {
     'exec', 'wait', 'exec_command', 'write_stdin', 'apply_patch', 'view_image', 'list_agent_models',
@@ -306,23 +325,10 @@ KNOWN_TOOLS = {
 }
 
 
-def _offered(body: dict) -> set[str]:
-    """The tools of one request to Codex's model."""
-    found = set()
-    def walk(tools, namespace):
-        for tool in tools or []:
-            if tool.get('type') == 'namespace':
-                walk(tool.get('tools'), tool.get('name'))
-                continue
-            name = tool.get('name') or tool.get('type')
-            found.add(name if namespace in (None, 'functions') else f'{namespace}.{name}')
-            if name == 'exec':
-                found.update(re.findall(r'^### `([^`]+)`', tool.get('description', ''), re.M))
-    walk(body.get('tools'), None)
-    for item in body.get('input', []):
-        if item.get('type') == 'additional_tools':
-            walk(item.get('tools'), None)
-    return found
+def _known(body: dict) -> set[str]:
+    """The tools of one request to Codex's model, those of its scripts too."""
+    tools = offered(body)
+    return {*tools, *re.findall(r'^### `([^`]+)`', tools.get('exec', ''), re.M)}
 
 
 @case
@@ -373,9 +379,8 @@ def offered_tools(c: Case):
     c.check(levels and levels <= set(known), f'the mod knows each level of effort in it ({sorted(levels - set(known))} not: they would be read as models)')
     s = claude(c, [codex_task('Report that you are done.', model=model) for model in models])
     by_model = {}
-    for request in s.mocks.asked('openai'):
-        if request['path'].endswith('/responses'):
-            by_model.setdefault(request['body'].get('model'), set()).update(_offered(request['body']))
+    for body in s.requests():
+        by_model.setdefault(body.get('model'), set()).update(_known(body))
     c.check(set(models) <= set(by_model), f'each model was asked ({sorted(set(models) - set(by_model))} not)')
     new = {model: sorted(tools - KNOWN_TOOLS) for model, tools in by_model.items() if tools - KNOWN_TOOLS}
     c.check(not new, f'Codex offers no tool the mod is not checked against ({new}): see what Codex sends when one is used, '

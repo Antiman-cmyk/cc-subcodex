@@ -1,7 +1,8 @@
 import type { EngineInterface } from 'claude-code'
 
 import { isAbort, isReloaded, pump, send } from './app-server'
-import { LIVE_CHARS } from './config'
+import { LIVE_CHARS, QUIET_MS } from './config'
+import { titleOf } from './events'
 import { addOutput } from './live'
 import type { Conn, Ev, Run } from './types'
 
@@ -23,9 +24,10 @@ export function newRun(
   /** Ends the wait of a pull. */
   let wake = (): void => undefined
 
+  const reader = {}
   /** Reads the server on by one message, which its route takes. */
   const read = async (): Promise<void> => {
-    if (!(await pump(conn)) && !run.isOver) await run.fail(ended)
+    if (!(await pump(conn, reader)) && !run.isOver) await run.fail(ended)
     for (const errand of run.errands.splice(0)) void errand()
   }
   /** Ends the run after a read that failed: the agent was stopped, the mod was reloaded, or the connection is gone. */
@@ -45,7 +47,9 @@ export function newRun(
     isOver: false,
     isCut: false,
     rows: new Map(),
+    early,
     responses: 0,
+    mail: new AbortController(),
     ends: new Map(),
     background: new Map(),
     said: { closing: '', last: '' },
@@ -91,6 +95,15 @@ export function newRun(
       if (ev.t === 'done') run.isOver = true
     },
     pull: async () => {
+      // A command that runs on though its row has ended gets a row again, when nothing else comes for a while.
+      const left = run.events.length === 0 ? [...run.background].at(-1) : undefined
+      const timer = left === undefined ? undefined : $.clock.after(QUIET_MS, () => {
+        if (run.events.length > 0 || run.isOver) return
+        const [id, command] = left
+        run.background.delete(id)
+        run.events.push({ t: 'cmd', id, command, description: titleOf(command).replace(/^Run /, 'Wait for ') })
+        wake()
+      })
       try {
         if (!run.hasBegun) {
           run.hasBegun = true
@@ -104,6 +117,8 @@ export function newRun(
         }
       } catch (error) {
         await cut(error)
+      } finally {
+        timer?.cancel()
       }
       return run.events.shift() ?? { t: 'done' }
     },

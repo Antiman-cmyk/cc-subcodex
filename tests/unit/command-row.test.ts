@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { agents, newAgent } from '../../hooks/agents'
-import { STILL_RUNNING_MS } from '../../hooks/config'
+import { QUIET_MS, STILL_RUNNING_MS } from '../../hooks/config'
 import { commandAnswer } from '../../hooks/register'
 import { newRun } from '../../hooks/runs'
 import type { Conn, Ev, Rpc } from '../../hooks/types'
@@ -15,7 +15,9 @@ import type { Conn, Ev, Rpc } from '../../hooks/types'
  */
 async function setUp(...commands: string[]) {
   const timers: { ms: number; fn: () => void; isCancelled: boolean }[] = []
+  const kept = { value: undefined as unknown, version: 0 }
   const $ = {
+    state: { get: async () => ({ ...kept }), set: async (_: unknown, value: unknown) => ({ isSet: true, version: Object.assign(kept, { value, version: kept.version + 1 }).version }) },
     clock: {
       after: (ms: number, fn: () => void) => {
         const timer = { ms, fn, isCancelled: false }
@@ -33,6 +35,8 @@ async function setUp(...commands: string[]) {
     },
     partial: '',
     held: [],
+    taken: 0,
+    waiters: [],
     waiting: new Map(),
     shownOnce: new Set(),
     route: async (message: Rpc) => {
@@ -52,6 +56,22 @@ async function setUp(...commands: string[]) {
 }
 
 const running = (why: string) => ({ result: { stdout: '', stderr: `Still running${why}. A later row shows how it ended.`, interrupted: false } })
+
+test('what a command wrote before its row was there is in the row', async () => {
+  const { run, answer } = await setUp()
+  await run.push({ t: 'cmd_output', id: 'a', text: 'first\n' })
+  run.rows.set('toolu_a', { t: 'cmd', id: 'a', command: 'make a' })
+  run.mail.abort()
+  expect((await answer('a')) as unknown).toMatchObject({ result: { stdout: 'first\n' } })
+})
+
+test('the command of a row that shows an end is kept until the row is answered', async () => {
+  const { run, answer } = await setUp('a')
+  run.background.set('a', 'make a')
+  run.rows.set('toolu_a', { t: 'cmd_done', id: 'a', output: 'made', exitCode: 0 })
+  expect(await answer('a')).toEqual({ result: { stdout: 'made', stderr: '', interrupted: false } })
+  expect(run.background.size).toBe(0)
+})
 
 test('a command that ends is answered with its output, and its exit code where it failed', async () => {
   const { run, say, answer } = await setUp('a', 'b')
@@ -101,14 +121,47 @@ test("a command still running when Codex's model answers again is answered as ru
   expect(timers[0]?.isCancelled).toBe(true)
 })
 
-test('a command still running when Codex asks the agent for something to do is answered as running, and makes way for it', async () => {
-  const { say, answer } = await setUp('a', 'b')
-  const first = answer('a')
+test('a command keeps its row while Codex only looks at it again, and gives it up at once for a message to the agent', async () => {
+  const { run, say, answer } = await setUp('a')
+  let isAnswered = false
+  const answered = answer('a').finally(() => (isAnswered = true))
   say({ t: 'responding' })
-  expect(await first).toEqual(running(': Codex went on with other work while it runs'))
-  const second = answer('b')
+  say({ t: 'responding' })
+  for (let turns = 0; turns < 50; turns++) await Promise.resolve()
+  expect(run.responses).toBe(2)
+  expect(isAnswered).toBe(false)
+  run.mail.abort()
+  expect(await answered).toEqual(running(': a message came for Codex'))
+  // The engine hands the message over (`hear`). What Codex says next is the next step's.
+  run.mail = new AbortController()
+  const pulled = run.pull()
+  say({ t: 'text', text: 'Noted.' })
+  expect(await pulled).toEqual({ t: 'text', text: 'Noted.' })
+})
+
+test('a command that runs on with nothing else to show gets a row again, which shows its end', async () => {
+  const { run, say, timers, answer } = await setUp('a')
+  run.rows.clear()
+  run.background.set('a', 'make a')
+  const pulled = run.pull()
+  const quiet = timers.find(timer => timer.ms === QUIET_MS)
+  quiet?.fn()
+  const row = await pulled
+  expect(row).toEqual({ t: 'cmd', id: 'a', command: 'make a', description: 'Wait for make a' })
+  expect(quiet?.isCancelled).toBe(true)
+  expect(run.background.size).toBe(0)
+  run.rows.set('toolu_a', row)
+  const answered = answer('a')
+  say({ t: 'cmd_done', id: 'a', output: 'made\n', exitCode: 0 })
+  expect(await answered).toEqual({ result: { stdout: 'made\n', stderr: '', interrupted: false } })
+  expect(run.events).toEqual([])
+})
+
+test('a command still running when Codex asks the agent for something to do is answered as running, and makes way for it', async () => {
+  const { say, answer } = await setUp('a')
+  const answered = answer('a')
   say({ t: 'ctool', rpc: 7, name: 'mcp__easel__chart', args: { title: 'Halfway' } })
-  expect(await second).toEqual(running(': Codex went on with other work while it runs'))
+  expect(await answered).toEqual(running(': Codex went on with other work while it runs'))
 })
 
 test("a command whose turn ends first, and a call that mirrors no command, are answered so", async () => {

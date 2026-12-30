@@ -65,16 +65,13 @@ export const LIVE_CHARS = 4_000
  * still running: under the 20 minutes the engine lets a `tool.call` hook wait.
  */
 export const STILL_RUNNING_MS = 19 * 60_000
+/** How long nothing is shown before a command that still runs gets a row again. */
+export const QUIET_MS = 10_000
 /** What the agent that shows a sub-agent of Codex's own is given: as it starts, and for each later turn of the sub-agent's. */
 export const SUB_TASK = 'Codex started this sub-agent itself. The task it gave it is encrypted; what the sub-agent does is shown here.'
 export const MORE_WORK = 'Codex gave this sub-agent more to do.'
 /** The description of the row that shows how a command ended, where its own row ended first. */
 export const ENDED_LATER = "How Codex's command ended"
-/**
- * The most prompt tokens of Codex's requests one row reports together; a
- * larger request is reported alone.
- */
-export const ROW_TOKENS = 272_000
 /** Starts the line that stands for the rows left out of a compacted Codex agent's context. */
 export const COMPACT_MARK = '[subcodex]'
 /** How much of a Claude tool's result Codex is given. */

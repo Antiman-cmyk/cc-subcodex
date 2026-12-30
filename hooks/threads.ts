@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { agentOf, agents, showSub } from './agents'
-import { send } from './app-server'
+import { interrupt, send, steer } from './app-server'
 import { MESSAGE, claudeName } from './bridge'
 import { findCodex, loginOf } from './codex-home'
 import { MORE_WORK, SUB_TASK, TYPE } from './config'
@@ -46,7 +46,6 @@ export function activityLine(
   const sub: Sub = conn.subs.get(id) ?? {
     id,
     turnId: undefined,
-    contextTokens: undefined,
     asked: undefined,
     name,
     from: String(thread),
@@ -68,6 +67,22 @@ export function activityLine(
 
 /** What the page of a sub-agent at work ends in as Codex's turn does. */
 export const unfinished = (name: string) => aside(`Sub-agent ${name} had not finished when Codex's turn ended`)
+
+/**
+ * Stops what a sub-agent does, as the `agent` that shows it was stopped: its
+ * turn, and the commands it left running, which an interruption leaves alone.
+ * The page of the one that started it says so; that one, whose wait for its
+ * sub-agents does not end by itself, is told once none is at work.
+ */
+export async function stopSub($: EngineInterface, conn: Conn, sub: Sub, agent: Agent): Promise<void> {
+  await interrupt($, conn, sub)
+  sub.turnId = undefined
+  await send($, conn, { id: conn.nextId++, method: 'thread/backgroundTerminals/clean', params: { threadId: sub.id } }).catch(() => undefined)
+  await agents.get(String(agent.caller))?.run?.push(aside(`Sub-agent ${sub.name} was interrupted`))
+  if ([...conn.subs.values()].some(one => one.from === sub.from && one.turnId !== undefined)) return
+  const starter = conn.subs.get(sub.from) ?? conn.thread
+  await steer($, conn, starter, `None of your sub-agents is at work any more: ${sub.name} was stopped.`).catch(() => undefined)
+}
 
 /** Has an agent show the turn a sub-agent begins: the one that showed its last, woken, or a new one. */
 async function show($: EngineInterface, conn: Conn, sub: Sub): Promise<void> {
@@ -91,7 +106,6 @@ async function show($: EngineInterface, conn: Conn, sub: Sub): Promise<void> {
 export async function onSubThread($: EngineInterface, conn: Conn, sub: Sub, message: Rpc, agent: Agent): Promise<void> {
   if (message.method === 'turn/started') {
     sub.turnId = message.params?.turn?.id as string | undefined
-    sub.asked = sub.contextTokens
     sub.run = newRun($, conn, undefined, unfinished(sub.name).text)
     // By the agent that started it; where that one's turn is over, by the one it runs under.
     const starter = conn.subs.get(sub.from)?.run

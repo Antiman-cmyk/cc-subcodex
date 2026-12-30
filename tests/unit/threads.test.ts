@@ -1,9 +1,11 @@
-import type { EngineInterface } from 'claude-code'
+import type { AgentSpawnInput, EngineInterface } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { agents, newAgent } from '../../hooks/agents'
+import { SUB_TASK } from '../../hooks/config'
+import { register } from '../../hooks/register'
 import { newRun } from '../../hooks/runs'
-import { activityLine, actorOf, forCodex, isOwnThread, onSubThread } from '../../hooks/threads'
+import { activityLine, actorOf, forCodex, isOwnThread, onSubThread, stopSub } from '../../hooks/threads'
 import { startTurn } from '../../hooks/turn'
 import type { Agent, Conn, Ev, Rpc, Run, Sub } from '../../hooks/types'
 
@@ -86,6 +88,44 @@ describe('the lines about a sub-agent', () => {
 })
 
 describe('the agent that shows a sub-agent', () => {
+  test('runs in the background, whatever the engine was to do; any other agent as it was asked to', async () => {
+    const { $, line, begin, spawned } = setUp()
+    line('item/started', started)
+    await begin()
+    type Hook = (engine: EngineInterface, e: AgentSpawnInput, next: (e: AgentSpawnInput) => Promise<unknown>) => Promise<unknown>
+    let spawn!: Hook
+    register(((event: string, _filter: unknown, hook: Hook) => {
+      if (event === 'agent.spawn') spawn = hook
+      return { catch: () => undefined }
+    }) as never, {} as never)
+    const seen: AgentSpawnInput[] = []
+    const next = async (e: AgentSpawnInput) => { seen.push(e); return { deny: 'test' } }
+    const asked = { ...spawned[0], background: false } as AgentSpawnInput
+    await spawn($, asked, next)
+    await spawn($, { ...asked, prompt: 'Count.' }, next)
+    expect(seen).toMatchObject([{ parentAgentId: 'root', background: true, prompt: SUB_TASK }, { background: false, prompt: 'Count.' }])
+  })
+
+  test('stopped, it ends its thread\'s turn and commands; Codex is told once none of its sub-agents is at work', async () => {
+    const { $, conn, agent, line, begin } = setUp()
+    const requests: Rpc[] = []
+    Object.assign(conn, { child: 'test', sending: Promise.resolve(), nextId: 1 })
+    Object.assign(conn.thread as object, { turnId: 'u0' })
+    Object.assign($, { process: { send: async ({ text }: { text: string }) => requests.push(JSON.parse(text)) } })
+    for (const id of ['t-sub', 't-two']) {
+      line('item/started', { ...started, agentThreadId: id, agentPath: `/root/${id}` })
+      await begin(id)
+    }
+    const stop = async (id: string): Promise<unknown[]> => {
+      const one = conn.subs.get(id) as Sub
+      await stopSub($, conn, one, Object.assign(newAgent(one.settings, undefined, undefined), { caller: 'root' }))
+      return requests.splice(0).map(({ method, params }) => [method, params?.threadId])
+    }
+    expect(await stop('t-sub')).toEqual([['turn/interrupt', 't-sub'], ['thread/backgroundTerminals/clean', 't-sub']])
+    expect(await stop('t-two')).toEqual([['turn/interrupt', 't-two'], ['thread/backgroundTerminals/clean', 't-two'], ['turn/steer', 't-root']])
+    expect(agent.run?.events.map(text)).toEqual(['[Sub-agent t-sub was interrupted]', '[Sub-agent t-two was interrupted]'])
+  })
+
   test("is started as the sub-agent's first turn begins, by the hooks of the one that started it, and shows its thread", async () => {
     const { $, conn, agent, spawned, line, begin } = setUp()
     line('item/started', started)

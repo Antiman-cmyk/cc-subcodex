@@ -27,6 +27,12 @@ describe('local model response mock', () => {
     expect([wire[0].message.usage, wire[4].usage].flatMap(usage => Object.values(usage)).every(value => value === 0)).toBe(true)
   })
 
+  test('a message without a text is an empty, signed thinking block', () => {
+    const message = JSON.parse(mockResponse({ kind: 'say', text: '', model: 'gpt-6-luna-subcodex' }, false, 'three').text)
+    expect(message.content).toEqual([{ type: 'thinking', thinking: '', signature: expect.stringMatching(/./) }])
+    expect(Object.values(message.usage).every(value => value === 0)).toBe(true)
+  })
+
   test('an error request is a response the engine does not retry', () => {
     const response = mockResponse({ kind: 'error', message: 'no result' }, true, 'bad')
     expect(response.status).toBe(400)

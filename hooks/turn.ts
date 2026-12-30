@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { merged, remember, saidTo, untaken } from './agents'
-import { closeConn, newConn, openConn, request, send } from './app-server'
+import { merged, remember, saidTo } from './agents'
+import { closeConn, inputOf, newConn, openConn, request, send } from './app-server'
 import { CODEX_BRIEF, sessionTools } from './bridge'
 import { claudeInstructions, findCodex, newUnmadeNote } from './codex-home'
 import { OWN_CODEX_HOME } from './config'
@@ -90,9 +90,6 @@ export function promptFor(pending: string[], isCutOff = false): string {
 export const hookSaid = (output: string): string =>
   `A SubagentStop hook of the Claude Code session kept your task from ending. Its output follows; it is not a message from the agent that delegated this task.\n\nStop hook feedback:\n${output}\n\nAddress the hook's output, then end your turn with your full final report again.`
 
-/** A text as app-server takes it, for a turn's start or a steer. */
-const inputOf = (text: string): Record<string, unknown>[] => [{ type: 'text', text, text_elements: [] }]
-
 /**
  * A Codex turn on the agent's thread, started on its first pull, on `prompt`.
  * The server's messages come to its route, those of Codex's sub-agents'
@@ -106,16 +103,16 @@ function codexRun(
   cwd: string,
   prompt: string,
 ): Run {
-  if (conn.thread !== undefined) conn.thread.asked = conn.thread.contextTokens
   /** True once this turn has started; earlier token counts are a resumed thread's. */
   let isUnderWay = false
 
   /** A notification about the agent's own thread, or about none. */
   const onOwn = async (message: Rpc, item: Item | undefined, own: Thread): Promise<void> => {
     if (message.method === 'turn/started') isUnderWay = true
-    // Codex's first item of the turn: it has taken in what it was given.
-    if (isUnderWay && item !== undefined && agent.unsent.some(text => agent.given.includes(text))) {
-      agent.unsent = untaken(agent)
+    // Codex's first item of the turn: it has taken in what it was given. A message passed into the turn (`steer`) is an item of its own once it is taken in.
+    const isTaken = (text: string): boolean => agent.given.includes(text) || item?.content?.[0]?.text === text
+    if (isUnderWay && item !== undefined && agent.unsent.some(isTaken)) {
+      agent.unsent = agent.unsent.filter(text => !isTaken(text))
       await remember($, agentId, agent)
     }
     if (message.method === 'turn/completed') own.turnId = undefined
@@ -129,10 +126,8 @@ function codexRun(
     const { spent } = sub?.run === undefined ? agent : sub
     spent.push(used)
     const thread = isOwn ? conn.thread : sub
-    if (thread === undefined) return
-    thread.contextTokens = tokens
     // A count with no input is Codex's compacted context, sent before the compaction's item.
-    if (used.input > 0) thread.asked = tokens
+    if (thread !== undefined && used.input > 0) thread.asked = tokens
   }
 
   /** The person's usage limits: kept for /subcodex; one nearly used up gets a line, once per server. */
@@ -223,7 +218,7 @@ function codexRun(
           asked = afresh([...said, ...agent.given.filter(text => !said.some(one => text.includes(one)))], true)
         }
       }
-      conn.thread = { id, turnId: undefined, contextTokens: undefined, asked: undefined }
+      conn.thread = { id, turnId: undefined, asked: undefined }
       conn.route = route
       // A reopened thread's roots hold those the mod added (`agent.roots`): Codex's own are the rest.
       const given = opened?.result?.runtimeWorkspaceRoots
@@ -258,26 +253,6 @@ function codexRun(
   // This turn's run takes the thread's messages from here, a later turn's after it.
   if (conn.thread !== undefined) conn.route = route
   return run
-}
-
-/**
- * Passes a message for the agent into Codex's turn in flight; once Codex
- * answers that it took it, it is no longer pending. Returns whether there was
- * a turn to pass it to.
- */
-export async function steer($: EngineInterface, agentId: string, agent: Agent, text: string): Promise<boolean> {
-  const { conn } = agent
-  const thread = conn?.thread
-  if (conn === undefined || thread?.turnId === undefined || conn.hasEnded) return false
-  const id = conn.nextId++
-  // The answer is read by whichever reader is reading the server.
-  conn.waiting.set(id, async answer => {
-    if (answer.error !== undefined) return
-    agent.unsent = agent.unsent.filter(one => one !== text)
-    await remember($, agentId, agent)
-  })
-  await send($, conn, { id, method: 'turn/steer', params: { threadId: thread.id, expectedTurnId: thread.turnId, input: inputOf(text) } })
-  return true
 }
 
 /**

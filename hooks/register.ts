@@ -12,7 +12,7 @@ import {
   settingsFor,
   showSub,
 } from './agents'
-import { closeConn, interrupt } from './app-server'
+import { closeConn, steer } from './app-server'
 import { MESSAGE, runForCodex, toolAnswer } from './bridge'
 import { findCodex, keepInstructions } from './codex-home'
 import {
@@ -32,12 +32,11 @@ import {
   codexModel,
 } from './config'
 import { editResult } from './edits'
-import { dropOutput, liveOutput, registerLive } from './live'
+import { addOutput, dropOutput, liveOutput, registerLive } from './live'
 import { trace } from './log'
 import { mockRequests, registerModelMock } from './model-mock'
 import { agentStep, lastStep, messageFor, rowPrefix } from './steps'
-import { forCodex } from './threads'
-import { steer } from './turn'
+import { forCodex, stopSub } from './threads'
 import type { Agent, Ev } from './types'
 import { COMMAND, keepLimits, upkeep } from './upkeep'
 import { commandTool, isAbsolute, learnSystem } from './host'
@@ -55,11 +54,20 @@ import { commandTool, isAbsolute, learnSystem } from './host'
  * A message for a sub-agent of Codex's own is sent on (`forCodex`).
  */
 async function hear($: EngineInterface, agentId: string, agent: Agent, text: string): Promise<void> {
-  if (text.includes(SUB_TASK) || text.includes(MORE_WORK)) return
-  if (agent.subName !== undefined) return void (await $.session.send(await forCodex($, agent, text)))
+  if (agent.run !== undefined) {
+    agent.run.mail = new AbortController()
+    // A row the engine passed over, as the message came before it began, is written again.
+    agent.run.events.unshift(...agent.run.rows.values())
+    agent.run.rows.clear()
+  }
+  if (agent.subName !== undefined) {
+    // What starts and wakes it is the mod's own.
+    if (!text.includes(SUB_TASK) && !text.includes(MORE_WORK)) await $.session.send(await forCodex($, agent, text))
+    return
+  }
   agent.unsent = merged(agent.unsent, [text])
   await remember($, agentId, agent)
-  const isPassed = agent.run !== undefined && (await steer($, agentId, agent, text).catch(() => false))
+  const isPassed = agent.run !== undefined && (await steer($, agent.conn, agent.conn?.thread, text).catch(() => false))
   trace($, `a message for agent ${agentId.slice(-6)} ${isPassed ? 'passed on to Codex' : 'kept for its next Codex turn'}`)
 }
 
@@ -160,7 +168,9 @@ export const register: Register = on => {
     const settings = sub?.settings ?? (await settingsFor($, e.prompt))
     const mode = e.permissionMode
     trace($, `spawn: settings ${JSON.stringify(settings)}, mode ${mode}${cwd === undefined ? '' : `, cwd ${cwd}`}`)
-    const begun = await next({ ...e, prompt: task, model: codexModel(settings.model) })
+    // The quote stays in the agent's own first message, as in Claude's call, and is cut as Codex is given the task.
+    // A sub-agent's runs in the background: of a nested agent in the foreground, the app is given no rows.
+    const begun = await next({ ...e, model: codexModel(settings.model), ...(sub === undefined ? {} : { prompt: task, background: true }) })
     if (begun.agentId !== undefined) {
       const agent = newAgent(settings, mode, cwd ?? e.cwd)
       agent.caller = e.parentAgentId
@@ -174,9 +184,10 @@ export const register: Register = on => {
   // What begins a turn of an agent: its task, or the message that woke it.
   on('turn.start', { agentId: /./ }, async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
-    if (e.agentId !== undefined && agent !== undefined && e.text.trim() !== '') {
+    const said = readDirective(e.text).rest
+    if (e.agentId !== undefined && agent !== undefined && said.trim() !== '') {
       agent.turnId = e.turnId
-      await hear($, e.agentId, agent, e.text)
+      await hear($, e.agentId, agent, said)
     }
     return next(e)
   })
@@ -237,14 +248,20 @@ export const register: Register = on => {
   // A message to the agent that shows a sub-agent of Codex's own: only Codex can pass it on.
   on('session.send', async ($, e, next) => {
     const agent = await agentOf($, e.to)
-    return agent?.subName === undefined || e.text === MORE_WORK ? next(e) : $.session.send(await forCodex($, agent, e.text))
+    if (e.text === MORE_WORK) return next(e)
+    const passed = agent?.subName === undefined ? undefined : await forCodex($, agent, e.text)
+    const sent = await (passed === undefined ? next(e) : $.session.send(passed))
+    // Queued now, so the row that ends for it hands it over.
+    if (sent.isDelivered) agents.get(passed?.to ?? e.to)?.run?.mail.abort()
+    return sent
   })
 
   // A message to an agent during its turn, from its caller, another agent or the person, comes as a row of its transcript.
+  // One of no known origin is a note of the engine's own.
   on('session.append', { agentId: /./, message: { name: 'queued_command' } }, async ($, e, next) => {
     const agent = e.agentId === undefined ? undefined : await agentOf($, e.agentId)
     const text = rowText(e.message.content)
-    if (e.agentId !== undefined && agent !== undefined && isSaid(text)) await hear($, e.agentId, agent, text)
+    if (e.agentId !== undefined && agent !== undefined && e.origin.kind !== 'unclassified' && isSaid(text)) await hear($, e.agentId, agent, text)
     return next(e)
   })
 
@@ -308,7 +325,7 @@ export const register: Register = on => {
       if (conn !== undefined && sub === undefined) await closeConn($, conn, isMidTurn)
       // A sub-agent's server is that of another agent, which goes on. What the sub-agent still does in the turn shown is not shown.
       if (conn !== undefined && sub?.turnId !== undefined && sub.run?.hasBegun === true) {
-        if (e.reason === 'aborted') await interrupt($, conn, sub)
+        if (e.reason === 'aborted') await stopSub($, conn, sub, agent)
         sub.run = undefined
       }
     }
@@ -348,7 +365,15 @@ export async function commandAnswer(
       exitCode !== null && exitCode !== 0 ? `Exit code ${exitCode}` : '',
     )
   }
-  if (shown.t === 'cmd_done') return ended(shown)
+  if (shown.t === 'cmd_done') {
+    run.background.delete(shown.id)
+    return ended(shown)
+  }
+  const early = run.early.get(shown.id)
+  if (early !== undefined) {
+    run.early.delete(shown.id)
+    await addOutput($, e.tool_use_id, early).catch(() => undefined)
+  }
   // Answered as running, with its output so far; Codex keeps the command running, and its end is a row of its own.
   const running = async (note: string) => {
     run.background.set(shown.id, shown.command)
@@ -358,7 +383,7 @@ export async function commandAnswer(
   const long = new AbortController()
   const timer = $.clock.after(STILL_RUNNING_MS, () => long.abort())
   const woken = new Promise<boolean>(resolve => {
-    AbortSignal.any([signal, long.signal]).addEventListener('abort', () => resolve(true), { once: true })
+    AbortSignal.any([signal, long.signal, run.mail.signal]).addEventListener('abort', () => resolve(true), { once: true })
   })
   try {
     // Each message read may bring what the row waits for; the events it brings are for the steps after this row.
@@ -372,8 +397,10 @@ export async function commandAnswer(
       // The agent was stopped: its turn's end closes Codex.
       if (signal.aborted || !isRead) return answer('', 'Stopped.', true)
       if (run.isOver) return answer('', 'Codex ended before this command reported its output.', true)
-      // The row only watches: it makes way once Codex's model answers again, or asks the agent for something to do.
-      if (run.responses > responses || run.events.some(ev => ev.t === 'ctool')) return running(': Codex went on with other work while it runs')
+      if (run.mail.signal.aborted) return running(': a message came for Codex')
+      // The row only watches: it makes way for something Codex asks the agent to do, and, once Codex's model has
+      // answered again, for whatever else there is to show.
+      if (run.events.some(ev => ev.t === 'ctool' || run.responses > responses)) return running(': Codex went on with other work while it runs')
     }
   } finally {
     timer.cancel()

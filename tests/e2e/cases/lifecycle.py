@@ -1,4 +1,5 @@
-"""An agent's lifecycle: resumed by a new process, stopped, killed, continued after either, isolated in a worktree, run side by side.
+"""An agent's lifecycle: resumed by a new process, stopped, killed, continued after either, the mod reloaded, Codex's thread
+gone, isolated in a worktree, run side by side.
 
 The stand-in for Codex's model keeps nothing between requests: where Codex answers with a codeword from an
 earlier turn, it has it only because Codex itself kept the thread and gave it back."""
@@ -10,9 +11,9 @@ import re
 import time
 
 from .. import host
-from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, running,
-                       sub_id, told, until_running)
-from ..mocks import agent_id, answer, call, latest, note, outputs, pause, run, say, sh, use
+from ..harness import (COMMAND_ROW, CODEX, Case, Watch, case, claude, codex_task, codex_threads, gone, held,
+                       running, sub_id, told, until, until_running)
+from ..mocks import agent_id, answer, call, latest, note, outputs, pause, run, run_for, say, sh, spawn, use, wait_on, wait_subs
 
 FORGET = 'Forget the sleep. Reply with just the codeword from your task.'
 
@@ -93,8 +94,7 @@ def stop_sub(c: Case):
     seconds = random.randrange(4000, 9000)
     # Two of Codex's three sub-agents are stopped as any agent is, one at a command, one while its model thinks:
     # Codex, whose list says so, goes on with the third.
-    spawn = lambda name: use('spawn_agent', namespace='collaboration', message=f'Work as {name}.', task_name=name, fork_turns='none')
-    parent = [[spawn('sleeper'), spawn('thinker'), spawn('counter')], [use('wait_agent', namespace='collaboration', timeout_ms=20000)],
+    parent = [[spawn(name, f'Work as {name}.') for name in ('sleeper', 'thinker', 'counter')], [wait_subs(20000)],
               [use('list_agents', namespace='collaboration')], lambda body: answer(f"{outputs(body)[-1].count('interrupted')} were interrupted.")]
     stop = lambda name: lambda body: call('TaskStop', task_id=sub_id(c, name))
     asleep = Watch(f'sleep {seconds}')
@@ -106,7 +106,43 @@ def stop_sub(c: Case):
     c.check(gone(f'sleep {seconds}', 10), 'its command was stopped with it')
     c.check(s.report() == '2 were interrupted.', f'Codex sees both, and goes on to its closing message (got {s.report()!r})')
     c.check('counted' in s.calls(COMMAND_ROW, s.page('counter'))[0]['text'] and s.said(s.page('counter')) == 'Counted.', 'the third went on to its end')
+    c.check(not any('was stopped' in t for t in told(s)), 'it is not told of a stop while the third is at work')
     c.check(s.said(s.page('thinker')) == 'I think.', f"the second one's page ends where it was stopped ({s.said(s.page('thinker'))!r})")
+
+
+@case
+def desktop_stop_child(c: Case):
+    c.plain()
+    # The child has finished its first short wait and is polling a background terminal.
+    # Stop it with the control request sent by the button, while the parent waits.
+    command = f'sleep {random.randrange(5000, 8500)}'
+    waiting, ended = [], []
+
+    def poll(body):
+        waiting.append(time.time())
+        return wait_on(body, 30000)
+
+    def stop():
+        if waiting and time.time() - waiting[0] > 1:
+            return sub_id(c, 'sleeper')
+
+    def look(body):
+        ended.append(gone(command, 5))
+        return use('list_agents', namespace='collaboration')
+
+    parent = [[spawn('sleeper', 'Sleep for a while.')], [wait_subs(30000)], look,
+              lambda body: answer('Interrupted.' if 'interrupted' in str(outputs(body)) else 'Still running.')]
+    s = claude(c, [codex_task('Have a child sleep.'), say('Waiting.')],
+               {'Have a child sleep.': parent, 'Sleep for a while.': [[run_for(command, 1000)], poll, answer('Unexpected end.')]},
+               env={'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop'}, stop_task_when=stop, timeout=75)
+    c.check(ended == [True], 'the background command stopped with its page, while Codex goes on')
+    c.check(s.report() == 'Interrupted.' and s.said().count('[Sub-agent sleeper was interrupted]') == 1,
+            f'the parent sees one interruption and finishes ({s.said()!r})')
+    c.check(any('sleeper was stopped' in t for t in told(s)), 'the stop wakes the parent that was waiting on the child')
+    paths = glob.glob(f'{c.home}/.claude/projects/*/{s.id}/subagents/**/agent-{sub_id(c, "sleeper")}.meta.json', recursive=True)
+    child = json.load(open(paths[0], encoding='utf-8')) if paths else {}
+    c.check(child.get('parentAgentId') == sub_id(c, 'A test task'), 'Desktop keeps the page under the agent that started it')
+    c.check(child.get('requestShape') == 'background', 'the nested task has a background transcript')
 
 
 def _loads(s) -> int:
@@ -138,8 +174,8 @@ def reload_waiting(c: Case):
     seconds = random.randrange(4000, 9000)
     sent = []
     # The same while Codex waits on a sub-agent of its own, with a message on its way to the agent.
-    parent = [[note('I start.'), use('spawn_agent', namespace='collaboration', message='Sleep.', task_name='sleeper', fork_turns='none')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], *[answer('The whole result.')] * 3]
+    parent = [[note('I start.'), spawn('sleeper', 'Sleep.')],
+              [wait_subs()], *[answer('The whole result.')] * 3]
     write = lambda body: sent.append(time.time()) or call('SendMessage', to=agent_id(body), message='And name a fruit.', summary='More')
     s = claude(c, [codex_task('Have a sub-agent sleep, then report.'), Watch(f'sleep {seconds}').then(write), say('Waiting.')],
                {'Have a sub-agent': parent, 'Sleep.': [[run(f'sleep {seconds}')], answer('Slept.')]}, reload_when=lambda: sent and time.time() - sent[0] > 0.7)
@@ -154,6 +190,22 @@ def reload_waiting(c: Case):
 
 
 @case
+def reload_unread(c: Case):
+    c.plain()
+    # The same with a message passed into Codex's turn that Codex has not taken in: its model's server has not begun to answer.
+    sent = []
+    write = lambda body: until(lambda: len(asked) > 1) or sent.append(time.time()) or call('SendMessage', to=agent_id(body), message='And name a fruit.', summary='More')
+    asked = []
+    slowly = lambda body: asked.append(1) or (time.sleep(6) if len(asked) == 2 else None) or answer('The whole result.')
+    first = lambda body: asked.append(1) or [run_for('sleep 30', 1000)]
+    s = claude(c, [codex_task('Work, then report.'), write, say('Waiting.')], [first, *[slowly] * 3], reload_when=lambda: sent and time.time() - sent[0] > 1)
+    c.check(s.log.count('passed on to Codex') == 1, 'the message was passed into the turn')
+    given = told(s)
+    c.check(len(given) == 2 and CUT_OFF in given[1] and 'And name a fruit.' in given[1], f'and is given to Codex again in the next, as it had not taken it in ({given})')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message ({s.report()!r})")
+
+
+@case
 def reload_starting(c: Case):
     c.plain()
     # The mod is loaded again as the agent starts.
@@ -162,6 +214,33 @@ def reload_starting(c: Case):
     given = told(s)
     c.check(len([one for one in given if 'Report.' in one]) == 1 and given[-1].endswith('Report.'), f'Codex is given its task, once ({given})')
     c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
+
+
+@case
+def reload_message(c: Case):
+    c.plain()
+    # The mod is loaded again between the row for Codex's message to its caller and the row that sends it.
+    codex = [[use('send_message_to_user_async', namespace='functions', message='halfway there')], *[answer('The whole result.')] * 3]
+    s = claude(c, [codex_task('Tell me when you are halfway.', head='> @codex gpt-6.3-astra')], codex, reload_when=lambda: held(c), hold='mcp__subcodex__claude_tool')
+    c.check(_loads(s) == 2, f'the mod was loaded again before the message went ({_loads(s)} loads)')
+    sent = [call['input'].get('message') for call in s.calls('SendMessage') if not call['error']]
+    c.check(sent == ['halfway there'], f'the message goes all the same, once ({sent})')
+    c.check(s.report() == 'The whole result.', f"the agent's result is Codex's closing message (got {s.report()!r})")
+
+
+@case
+def thread_gone(c: Case):
+    c.plain()
+    word = f'IBIS-{random.randrange(1000, 9999)}'
+    first = claude(c, [codex_task(f'Remember this codeword for later: {word}.')], [answer('Stored.')])
+    for thread in codex_threads(c):
+        os.remove(thread['path'])
+    second = claude(c, _ask_again('What codeword did I give you earlier?'), [_recall(word)], resume=first.id)
+    c.check("[Codex could not reopen this agent's earlier thread" in second.said(), f"Codex's thread is gone: a line says so ({second.said()!r})")
+    given = told(second)
+    c.check(len(given) == 1 and 'what you did and found there is gone' in given[0] and given[0].index(word) < given[0].index('What codeword'),
+            f'a new one is told that, and all that was asked before, oldest first ({given})')
+    c.check(second.report() == word, f'and Codex goes on ({second.report()!r})')
 
 
 @case

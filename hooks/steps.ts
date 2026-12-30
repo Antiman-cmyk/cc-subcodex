@@ -2,7 +2,7 @@ import type { EngineInterface, StreamNext, TurnStepChunk, TurnStepInput, TurnSte
 
 import { untaken } from './agents'
 import { MESSAGE } from './bridge'
-import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER, ROW_TOKENS } from './config'
+import { CALL_PREFIX, CHECKPOINT, CLAUDE_TOOL, ENDED_LATER } from './config'
 import { editCall } from './edits'
 import { titleOf } from './events'
 import { trace } from './log'
@@ -18,38 +18,26 @@ export const rowPrefix = (agentId: string | undefined): string => `${CALL_PREFIX
 export const callId = (e: TurnStepInput, what: string): string =>
   `${rowPrefix(e.agentId)}${e.turnId.slice(-8)}_${e.index}_${what}`.replace(/[^a-zA-Z0-9_-]/g, '')
 
+/** Takes the tokens of Codex's requests that no row has reported, summed, for the next row. */
+export function takeSpent(pending: Tokens[]): Tokens {
+  const taken = pending.splice(0)
+  const sum = (key: keyof Tokens): number => taken.reduce((all, one) => all + one[key], 0)
+  return { input: sum('input'), cached: sum('cached'), cacheWrite: sum('cacheWrite'), output: sum('output') }
+}
+
 /**
  * The usage of a step the mod wrote: the tokens of Codex's requests it
  * reports, the cached parts apart from the input as Claude counts them; else
  * zero. The agent's model (`codexModel`) names whose they are.
  */
-function usageOf(e: TurnStepInput, spent: Tokens | undefined): NonNullable<TurnStepResult['usage']> {
+function usageOf(e: TurnStepInput, spent = takeSpent([])): NonNullable<TurnStepResult['usage']> {
   return {
     model: e.model,
-    input_tokens: spent === undefined ? 0 : Math.max(0, spent.input - spent.cached - spent.cacheWrite),
-    output_tokens: spent?.output ?? 0,
-    cache_read_input_tokens: spent?.cached ?? 0,
-    cache_creation_input_tokens: spent?.cacheWrite ?? 0,
+    input_tokens: Math.max(0, spent.input - spent.cached - spent.cacheWrite),
+    output_tokens: spent.output,
+    cache_read_input_tokens: spent.cached,
+    cache_creation_input_tokens: spent.cacheWrite,
   }
-}
-
-/**
- * Takes the tokens of Codex's requests that no row has reported, summed, for
- * the next row: the oldest first, at least one, and no more than fit in
- * `limit` prompt tokens together.
- */
-export function takeSpent(pending: Tokens[], limit = Number.POSITIVE_INFINITY): Tokens | undefined {
-  let count = 0
-  let prompt = 0
-  for (const one of pending) {
-    if (count > 0 && prompt + one.input > limit) break
-    prompt += one.input
-    count++
-  }
-  const taken = pending.splice(0, count)
-  if (taken.length === 0) return undefined
-  const sum = (key: keyof Tokens): number => taken.reduce((all, one) => all + one[key], 0)
-  return { input: sum('input'), cached: sum('cached'), cacheWrite: sum('cacheWrite'), output: sum('output') }
 }
 
 /** One step that ends in a single tool call. */
@@ -104,18 +92,17 @@ export type Ended = { ended: true; block: number; answer: string; own: string }
  * Writes one step of the agent's transcript from Codex's events, up to the
  * first row (a command, an edit, a tool of the session's). Returns that step, or
  * `Ended` where Codex's turn ended first. A command is a row of `commandTool`;
- * `take` gives the tokens of Codex's requests the step reports. While `isDue`,
- * Codex's closing message waits: the step ends before it in a checkpoint.
- * `say` shows a text at once, or answers false: what the mod writes itself, the
- * engine shows only when the step ends, with the next row.
+ * `spent` holds the tokens of Codex's requests that nothing has reported yet:
+ * the step's row reports one request, and those before it a message each.
+ * `say` writes a message at once, or answers false: what the mod writes itself,
+ * the engine shows only when the step ends, with the next row.
  */
 export async function* mirror(
   e: TurnStepInput,
   run: Run,
   commandTool: 'Bash' | 'PowerShell' = 'Bash',
-  take: () => Tokens | undefined = () => undefined,
-  isDue: () => boolean = () => false,
-  say: (text: string) => AsyncGenerator<TurnStepChunk, boolean> = async function* () { return false },
+  spent: Tokens[] = [],
+  say: (text: string, spent?: Tokens) => AsyncGenerator<TurnStepChunk, boolean> = async function* () { return false },
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | Ended> {
   let block = 0
   let open = false
@@ -123,24 +110,31 @@ export async function* mirror(
   const said = run.said
   /** The block after what this step has said. */
   const nextBlock = (): number => (open ? block + 1 : block)
+  /** Reports Codex's requests but for the latest `left`, each in a message of its own that shows nothing. */
+  const report = async function* (left: number): AsyncGenerator<TurnStepChunk, void> {
+    while (spent.length > left && (yield* say('', spent[0]))) {
+      spent.shift()
+      block = nextBlock() + 1
+      open = false
+    }
+  }
   /** The step's end in a row that shows `ev`, for the hook that answers it. */
-  const row = (ev: Ev, what: string, name: string, input: Record<string, unknown>) => {
+  const row = async function* (ev: Ev, what: string, name: string, input: Record<string, unknown>) {
+    yield* report(1)
     const id = callId(e, what)
     run.rows.set(id, ev)
-    return toolStep(e, nextBlock(), id, name, input, answer, take())
+    return yield* toolStep(e, nextBlock(), id, name, input, answer, takeSpent(spent))
   }
 
   for (;;) {
     const ev = await run.pull()
     if (ev.t === 'text') {
-      if (ev.isClosing === true && said.closing === '' && isDue()) {
-        run.events.unshift(ev)
-        return yield* toolStep(e, nextBlock(), callId(e, 'checkpoint'), CHECKPOINT, {}, answer, take())
-      }
       const added = (before: string): string => (before === '' ? ev.text : `\n\n${ev.text}`)
       if (ev.isAside !== true) said.last = ev.text
       if (ev.isClosing === true) said.closing += added(said.closing)
       answer += added(answer)
+      // The tokens of the request that wrote the closing message come after it: the turn's last row reports them.
+      if (ev.isClosing === true) yield* report(0)
       // What comes next may be minutes away: this is shown now, as a message of its own.
       if (ev.isClosing !== true && run.events.length === 0 && (yield* say(ev.text))) {
         block = nextBlock() + 1
@@ -156,7 +150,6 @@ export async function* mirror(
     if (ev.t === 'cmd_done') {
       // A command whose row ended while it ran: its end is a row of its own.
       const command = run.background.get(ev.id) ?? ''
-      run.background.delete(ev.id)
       return yield* row(ev, `${ev.id}_end`, commandTool, { command, description: ENDED_LATER })
     }
     if (ev.t === 'edit') {
@@ -202,12 +195,7 @@ export async function* agentStep(
   commandTool: 'Bash' | 'PowerShell',
 ): AsyncGenerator<TurnStepChunk, TurnStepResult> {
   const short = agentId.slice(-6)
-  // The tokens of Codex's requests that this step reports: a row's worth, or
-  // on the last row of Codex's turn all that is left.
-  const take = () => takeSpent(agent.spent, ROW_TOKENS)
-  const takeAll = () => takeSpent(agent.spent)
-  // More is unreported than the turn's last row can take beside Codex's closing request.
-  const isDue = () => agent.spent.length > 0 && agent.spent.reduce((sum, one) => sum + one.input, (agent.sub ?? agent.conn?.thread)?.contextTokens ?? 0) > ROW_TOKENS
+  const take = () => takeSpent(agent.spent)
   const mockStep = async function* (request: MockRequest) {
     mockRequests.set(agentId, request)
     try { return yield* next({ ...e, model: LOCAL_MODEL, effort: 'low' }) }
@@ -215,14 +203,6 @@ export async function* agentStep(
   }
 
   if (agent.run === undefined) {
-    // A message came while Codex could not take it: Codex goes on with it first.
-    if (agent.after === 'deliver' && untaken(agent).length > 0) agent.after = 'late'
-    if (agent.after === 'deliver') {
-      // Rows of their own take what is left: the hand-back's row reports nothing.
-      if (agent.spent.length > 0) return yield* toolStep(e, 0, callId(e, 'checkpoint'), CHECKPOINT, {}, '', take())
-      agent.after = 'delivered'
-      return yield* mockStep({ kind: 'call', name: 'SubagentHandback', input: { message: agent.turnReport || NO_REPORT } })
-    }
     if (agent.after === 'delivered') {
       // The closing call did not end the turn: it was refused.
       agent.after = undefined
@@ -268,39 +248,46 @@ export async function* agentStep(
     return yield* toolStep(e, 0, callId(e, 'message'), 'SendMessage', input, '', take())
   }
 
-  // A text as a response of the engine's own, up to the end of its one block, when the engine shows it. The response
-  // is read to its end: of one cut short the engine would guess the tokens, and count them as Claude's.
-  const say = async function* (text: string): AsyncGenerator<TurnStepChunk, boolean> {
-    if (!channel.isOpen || text.trim() === '') return false
+  // A message as a response of the engine's own, with the tokens of a request of Codex's (`spent`). A text is passed on
+  // up to the end of its one block, when the engine shows it; a message without one whole, so that what follows is
+  // another message. The response is read to its end: of one cut short the engine would guess the tokens, and count them
+  // as Claude's. It says zero itself, as the engine adds up what it says.
+  const say = async function* (text: string, spent?: Tokens): AsyncGenerator<TurnStepChunk, boolean> {
+    if (!channel.isOpen || (spent === undefined && text.trim() === '')) return false
     let isSaid = false
     let isOver = false
     for await (const chunk of mockStep({ kind: 'say', text, model: e.model })) {
       // A call is the answer of a copy of the mod that has replaced this one.
       isOver ||= chunk.kind === 'tool'
-      if (!isOver) yield chunk
-      if (chunk.kind === 'text') isSaid = true
-      else if (isSaid) isOver = true
+      if (!isOver) yield chunk.kind === 'stop' ? { ...chunk, usage: usageOf(e, spent) } : chunk
+      if (!isOver && chunk.kind === (text === '' ? 'stop' : 'text')) isSaid = true
+      else if (isSaid && text !== '') isOver = true
     }
     if (!isSaid && !next.signal.aborted) channel.isOpen = false
     return isSaid
   }
-  const shown = yield* mirror(e, run, commandTool, take, isDue, say)
+  const shown = yield* mirror(e, run, commandTool, agent.spent, say)
   if (!('ended' in shown)) return shown
 
   // The Codex turn is over.
   agent.run = undefined
   agent.turnReport = shown.own.trim()
   trace($, `agent ${short}: Codex turn ${agent.turns} done`)
-  if (next.signal.aborted) return yield* lastStep(e, shown.answer, takeAll())
+  if (next.signal.aborted) return yield* lastStep(e, shown.answer, take())
   // The mod was reloaded: the step ends in a row, and the new copy, asked for the next step, has Codex go on.
   if (run.isCut) return yield* toolStep(e, shown.block, callId(e, 'checkpoint'), CHECKPOINT, {}, shown.answer, take())
-  // Messages sent during the turn that Codex did not take: it goes on with them. In auto mode its result is handed back.
-  agent.after = untaken(agent).length > 0 ? 'late' : agent.mode === 'auto' ? 'deliver' : undefined
-  // The streamed work stays in this step; what follows takes the next.
-  if (agent.after !== undefined) {
+  // In auto mode the result is handed back, once all of Codex's requests are reported.
+  if (untaken(agent).length === 0 && agent.mode === 'auto') {
+    agent.after = 'delivered'
+    while (agent.spent.length > 0 && (yield* say('', agent.spent[0]))) agent.spent.shift()
+    return yield* mockStep({ kind: 'call', name: 'SubagentHandback', input: { message: agent.turnReport || NO_REPORT } })
+  }
+  // Messages sent during the turn that Codex did not take: it goes on with them, in the next step.
+  if (untaken(agent).length > 0) {
+    agent.after = 'late'
     return yield* toolStep(e, shown.block, callId(e, 'checkpoint'), CHECKPOINT, { turn: agent.turns }, shown.answer, take())
   }
-  if (agent.turnReport !== '') return yield* lastStep(e, shown.answer, takeAll())
+  if (agent.turnReport !== '') return yield* lastStep(e, shown.answer, take())
   yield { kind: 'text', index: shown.block, text: NO_REPORT }
-  return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, takeAll())
+  return yield* lastStep(e, shown.answer === '' ? NO_REPORT : `${shown.answer}\n\n${NO_REPORT}`, take())
 }

@@ -7,7 +7,7 @@ import struct
 import zlib
 
 from ..harness import COMMAND_ROW, STAMP, Case, case, claude, codex_task, codex_threads
-from ..mocks import answer, outputs, pause, run_for, use
+from ..mocks import answer, outputs, pause, run_for, script, session_tool, spawn, wait_subs
 
 # The namespace Codex is given the fixture's tools in, and its picture tool.
 STAMP_NAMESPACE = 'claude_subcodex-fixture'
@@ -20,7 +20,7 @@ RED = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGO4IyKCFTEMLQkAm
 def _bridge(c: Case, extra: tuple = (), mode: str = 'default') -> tuple:
     c.plain()
     word = f'W{random.randrange(10000, 99999)}'
-    codex = [[use('stamp', namespace=STAMP_NAMESPACE, word=word)],
+    codex = [[session_tool('stamp', word=word)],
              lambda body: answer(f'The stamp tool returned: {(outputs(body) or ["nothing"])[-1]}')]
     s = claude(c, [codex_task('Call the Claude session\'s stamp tool and report what it returned.')], codex, mode=mode, extra=extra)
     return s, f'STAMP-{word}-OK'
@@ -41,7 +41,7 @@ def bridge_runs(c: Case):
     s, stamp = _bridge(c)
     c.check(_offered(c), "Codex was given the session's tools, deferred, in a namespace of their connection")
     c.check(_ran(s, stamp), 'no rule speaks of the tool, and it ran at once: its result is on the row')
-    c.check(any(stamp in out for out in outputs(s.mocks.asked('openai')[-1]['body'])), 'and its result went back to Codex')
+    c.check(any(stamp in out for out in outputs(s.requests()[-1])), 'and its result went back to Codex')
     c.check(not s.calls('approve'), 'no one was asked first')
     c.check(stamp in s.report(), 'Codex used what the tool returned')
 
@@ -59,9 +59,9 @@ def bridge_auto(c: Case):
 def bridge_sub(c: Case):
     c.plain()
     # A sub-agent of Codex's own that starts with Codex's context has the session's tools too.
-    parent = [[use('spawn_agent', namespace='collaboration', message='Get a stamp.', task_name='stamper', fork_turns='all')],
-              [use('wait_agent', namespace='collaboration', timeout_ms=30000)], answer('My sub-agent has a stamp.')]
-    sub = [[use('stamp', namespace=STAMP_NAMESPACE, word='W1')], lambda body: answer(f'The stamp tool returned: {outputs(body)[-1]}')]
+    parent = [[spawn('stamper', 'Get a stamp.', fork='all')],
+              [wait_subs()], answer('My sub-agent has a stamp.')]
+    sub = [[session_tool('stamp', word='W1')], lambda body: answer(f'The stamp tool returned: {outputs(body)[-1]}')]
     s = claude(c, [codex_task('Have a sub-agent get a stamp.')], {'Task name: /root/stamper': sub, 'Have a sub-agent': parent})
     page = s.page('stamper')
     c.check(['STAMP-W1-OK' in call['text'] for call in s.calls('claude_tool', page)] == [True] and not s.calls('claude_tool'), "its call is a row of its own page, not of Codex's")
@@ -72,7 +72,7 @@ def bridge_sub(c: Case):
 def bridge_beside_command(c: Case):
     c.plain()
     # Codex starts a long command and, further on in the same response, calls the session's tool: it waits on both.
-    codex = [[run_for('sleep 15; echo END', 2000), pause(1), use('stamp', namespace=STAMP_NAMESPACE, word='W1')], answer('Both are started.')]
+    codex = [[run_for('sleep 15; echo END', 2000), pause(1), session_tool('stamp', word='W1')], answer('Both are started.')]
     s = claude(c, [codex_task('Start the long command, and stamp W1.')], codex)
     rows = s.calls(COMMAND_ROW)
     c.check(_ran(s, 'STAMP-W1-OK') and rows and 'Still running' in rows[0]['text'], "the tool ran while the command still did: the command's row made way for it")
@@ -89,13 +89,13 @@ def bridge_denied_by_rule(c: Case):
 def bridge_denied_by_argument_rule(c: Case):
     s, stamp = _bridge(c, extra=('--settings', json.dumps({'permissions': {'deny': [f'{STAMP}(word:W*)']}})))
     c.check(not _ran(s, stamp), "a deny rule of the person's on the tool's argument refuses the call it covers: it did not run")
-    c.check(stamp not in s.report(), 'and Codex has no result of it')
+    c.check('The Claude session did not allow this call: Permission to use' in s.report(), f'and Codex is told so, with the reason ({s.report()!r})')
 
 
 @case
 def bridge_picture(c: Case):
     c.plain()
-    codex = [[use('picture', namespace=STAMP_NAMESPACE)],
+    codex = [[session_tool('picture')],
              lambda body: answer('red' if RED in ''.join(outputs(body)) else 'no picture came')]
     s = claude(c, [codex_task("Call the Claude session's picture tool and say what color the picture is.")], codex)
     rows = [call for call in s.calls('claude_tool') if call['input'].get('name') == PICTURE]
@@ -123,11 +123,15 @@ def bridge_poster(c: Case):
         open(f'{c.folder}/{path}', 'wb').write(poster)
         data.append(base64.b64encode(poster).decode())
 
-    def reply(body: dict) -> dict:
-        seen = ''.join(outputs(body))
-        return answer('whole' if all(one in seen for one in data) else 'not all came whole')
+    # The script measures them: Codex itself shows its model only so many characters of pictures.
+    look = f'for (const part of (await tools.claude_subcodex_fixture__poster({json.dumps({"paths": paths})})).split("\\n")) text(`${{part.length}} ${{part.slice(-80)}}`)'
+    urls = [f'data:image/png;base64,{one}' for one in data]
 
-    codex = [[use('poster', namespace=STAMP_NAMESPACE, paths=paths)], reply]
+    def reply(body: dict) -> dict:
+        seen = outputs(body)[-1]
+        return answer('whole' if all(f'{len(url)} {url[-80:]}' in seen for url in urls) else 'not all came whole')
+
+    codex = [script(look), reply]
     s = claude(c, [codex_task("Call the Claude session's poster tool and say whether its pictures came whole.")], codex)
     rows = [call for call in s.calls('claude_tool') if call['input'].get('name') == POSTER]
     c.check(rows and '4 images went to Codex' in rows[0]['text'], 'the tool ran, and its row says its pictures went to Codex')

@@ -74,6 +74,7 @@ def sh(posix: str, windows: str) -> str:
 
 # Commands the cases have Codex run.
 LINES = sh('wc -l notes.txt', '(Get-Content notes.txt).Count')
+WORDS = sh('wc -w notes.txt', '(Get-Content notes.txt | Measure-Object -Word).Words')
 
 
 def touch(path: str) -> str:
@@ -81,32 +82,53 @@ def touch(path: str) -> str:
     return sh(f'touch {path}', f"New-Item -ItemType File -Path '{path}'")
 
 
+def script(code: str) -> dict:
+    """A script of Codex's code mode, in which its models use most tools; waited for to its end."""
+    return {'type': 'custom_tool_call', 'name': 'exec', 'input': f'// @exec: {json.dumps({"yield_time_ms": 120_000})}\n{code}'}
+
+
 def run(command: str, escalate: str = '') -> dict:
     """Codex runs a shell command; with `escalate` (the reason), it asks to run it outside its sandbox."""
     args = {'cmd': command, **({'sandbox_permissions': 'require_escalated', 'justification': escalate} if escalate else {})}
-    return {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps(args)}
+    return script(f'text(await tools.exec_command({json.dumps(args)}))')
 
 
 def run_for(command: str, ms: int) -> dict:
     """Codex runs a shell command and waits at most `ms` for it; past that it goes on, the command running on."""
-    return {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps({'cmd': command, 'yield_time_ms': ms})}
+    return script(f'text(await tools.exec_command({json.dumps({"cmd": command, "yield_time_ms": ms})}))')
 
 
 def wait_on(body: dict, ms: int) -> list[dict]:
     """Codex's model answers again (its reasoning starts) and waits at most `ms` more on the command it left running."""
-    session = int(re.findall(r'session ID (\d+)', json.dumps(body.get('input', [])))[-1])
-    return [{'type': 'reasoning', 'summary': []},
-            {'type': 'function_call', 'name': 'write_stdin', 'arguments': json.dumps({'session_id': session, 'chars': '', 'yield_time_ms': ms})}]
+    session = int(re.findall(r'session_id\W+(\d+)', json.dumps(body.get('input', [])))[-1])
+    args = {'session_id': session, 'chars': '', 'yield_time_ms': ms}
+    return [{'type': 'reasoning', 'summary': []}, script(f'text(await tools.write_stdin({json.dumps(args)}))')]
 
 
 def patch(text: str) -> dict:
     """Codex edits files with its apply_patch tool (a patch in its own format)."""
-    return {'type': 'custom_tool_call', 'name': 'apply_patch', 'input': text}
+    return script(f'text(await tools.apply_patch({json.dumps(text)}))')
+
+
+def session_tool(name: str, **args: Any) -> dict:
+    """Codex calls a tool of the session's (the tests' fixture), and reads its text and its pictures."""
+    return script(f'for (const part of (await tools.claude_subcodex_fixture__{name}({json.dumps(args)})).split("\\n"))\n'
+                  '  part.startsWith("data:image") ? image(part) : text(part)')
 
 
 def use(name: str, namespace: str | None = None, **args: Any) -> dict:
-    """Codex calls a tool: one of the session's, or of its own, in its namespace."""
+    """Codex calls one of its own tools, in its namespace, outside a script: one its request offers (`offered`)."""
     return {'type': 'function_call', 'name': name, 'arguments': json.dumps(args), **({'namespace': namespace} if namespace else {})}
+
+
+def spawn(name: str, task: str, fork: str = 'none') -> dict:
+    """Codex starts a sub-agent of its own on a task; with `fork` `all`, one that has Codex's own context."""
+    return use('spawn_agent', namespace='collaboration', message=task, task_name=name, fork_turns=fork)
+
+
+def wait_subs(ms: int = 30000) -> dict:
+    """Codex waits, at most `ms`, for word of its sub-agents."""
+    return use('wait_agent', namespace='collaboration', timeout_ms=ms)
 
 
 def note(text: str) -> dict:
@@ -117,6 +139,18 @@ def note(text: str) -> dict:
 def answer(text: str) -> dict:
     """Codex's final answer, which ends its turn."""
     return {'type': 'message', 'role': 'assistant', 'phase': 'final_answer', 'content': [{'type': 'output_text', 'text': text}]}
+
+
+def takes(tokens: int) -> dict:
+    """The input tokens this response of Codex's reports, in place of the case's `codex_input`."""
+    return {'type': 'usage', 'input': tokens}
+
+
+def limits(hours: float, week: float) -> dict:
+    """How much of the login's 5-hour and weekly usage limits is used, in percent, as the service says with this response."""
+    windows = {'primary': (hours, 300), 'secondary': (week, 10_080)}
+    return {'type': 'limits', 'headers': {f'x-codex-{which}-{name}': str(value) for which, (used, minutes) in windows.items() for name, value in
+                                          (('used-percent', used), ('window-minutes', minutes), ('reset-at', int(time.time()) + 3600))}}
 
 
 def search(query: str) -> dict:
@@ -133,6 +167,27 @@ def metadata(**fields: Any) -> dict:
 def pause(seconds: float) -> dict:
     """The time Codex's model takes, within a response, to write its next item."""
     return {'type': 'pause', 'seconds': seconds}
+
+
+def offered(body: dict) -> dict[str, str]:
+    """The tools a request offers Codex's model outside a script, with their descriptions: by name (one with none by its
+    type), in their namespace where it is not `functions`."""
+    found = {}
+    def walk(tools, namespace):
+        for tool in tools or []:
+            if tool.get('type') == 'namespace':
+                walk(tool.get('tools'), tool.get('name'))
+            else:
+                found[_name(tool.get('name') or tool.get('type'), namespace)] = tool.get('description', '')
+    walk(body.get('tools'), None)
+    for item in body.get('input', []):
+        if item.get('type') == 'additional_tools':
+            walk(item.get('tools'), None)
+    return found
+
+
+def _name(name: str, namespace: str | None) -> str:
+    return name if namespace in (None, 'functions') else f'{namespace}.{name}'
 
 
 def outputs(body: dict) -> list[str]:
@@ -164,7 +219,7 @@ class Mocks:
                  reviewer: str = 'allow', codex_input: int = 100):
         self.main = list(main or [])
         self.codex = codex or []
-        # The input tokens each of Codex's responses reports; 10 more are its output.
+        # The input tokens each of Codex's responses reports, where it does not say itself (`takes`); 10 more are its output.
         self.codex_input = codex_input
         # Codex's own reviewer of requests to act outside the sandbox: its outcome, `allow` or `deny`.
         self.reviewer = reviewer
@@ -172,6 +227,8 @@ class Mocks:
         self.lock = threading.Lock()
         self.serial = 0
         self.taken: dict[str, int] = {}
+        # The tools Codex's script called that the request did not offer: Codex runs them all the same, though no model calls them.
+        self.not_offered: set[str] = set()
 
     def __enter__(self) -> 'Mocks':
         self.servers = [_Server(('127.0.0.1', 0), self._handler(kind)) for kind in ('anthropic', 'openai')]
@@ -242,9 +299,10 @@ class Mocks:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def _stream(self, events: list[dict]) -> None:
+            def _stream(self, events: list[dict], headers: dict[str, str] | None = None) -> None:
                 self.send_response(200)
-                self.send_header('content-type', 'text/event-stream')
+                for name, value in {'content-type': 'text/event-stream', **(headers or {})}.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 for e in events:
                     if e['type'] == 'pause':
@@ -308,6 +366,9 @@ class Mocks:
                 verdict = {'risk_level': 'low', 'user_authorization': 'high', 'outcome': mocks.reviewer,
                            'rationale': 'The task asks for it.' if mocks.reviewer == 'allow' else 'Not something the task needs.'}
                 items = [answer(json.dumps(verdict))] if is_reviewer else mocks._codex_step(body)
+                tokens = next((item['input'] for item in items if item['type'] == 'usage'), mocks.codex_input)
+                headers = next((item['headers'] for item in items if item['type'] == 'limits'), None)
+                items = [item for item in items if item['type'] not in ('usage', 'limits')]
                 for item in items:
                     if item['type'] in ('response.metadata', 'pause'):
                         continue
@@ -315,6 +376,7 @@ class Mocks:
                     if item['type'] in ('function_call', 'custom_tool_call'):
                         item.setdefault('call_id', mocks._next_id('call'))
                         item.setdefault('status', 'completed')
+                        mocks.not_offered |= {_name(item['name'], item.get('namespace'))} - offered(body).keys()
                 response = mocks._next_id('resp')
                 events = [{'type': 'response.created', 'response': {'id': response}}]
                 for item in items:
@@ -327,9 +389,9 @@ class Mocks:
                             events.append({'type': 'response.output_text.delta', 'item_id': item['id'], 'delta': part['text']})
                     events.append({'type': 'response.output_item.done', 'item': item})
                 events.append({'type': 'response.completed', 'response': {'id': response, 'usage': {
-                    'input_tokens': mocks.codex_input, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens': 10,
-                    'output_tokens_details': {'reasoning_tokens': 0}, 'total_tokens': mocks.codex_input + 10}}})
-                self._stream(events)
+                    'input_tokens': tokens, 'input_tokens_details': {'cached_tokens': 0}, 'output_tokens': 10,
+                    'output_tokens_details': {'reasoning_tokens': 0}, 'total_tokens': tokens + 10}}})
+                self._stream(events, headers)
 
         return Handler
 
