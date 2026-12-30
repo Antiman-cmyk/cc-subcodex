@@ -212,7 +212,7 @@ def claude(c: 'Case', main: list, codex=None, mode: str = 'default', extra: tupl
                 f'[model_providers.mock]\nname = "Mock"\nbase_url = "{mocks.openai}/v1"\nwire_api = "responses"\nenv_key = "MOCK_OPENAI_KEY"\n')
         more_env = env or {}
         env = {'PATH': os.environ.get('PATH', ''), 'TERM': 'dumb', 'LANG': os.environ.get('LANG', 'en_US.UTF-8'),
-               'HOME': c.home, 'CLAUDE_CONFIG_DIR': f'{c.home}/.claude',
+               'HOME': c.home, 'CLAUDE_CONFIG_DIR': f'{c.home}/.claude', 'CLAUDE_CODE_TMPDIR': c.home,
                'ANTHROPIC_BASE_URL': mocks.anthropic, 'ANTHROPIC_API_KEY': 'sk-ant-offline-test', 'MOCK_OPENAI_KEY': 'offline-test',
                'DISABLE_TELEMETRY': '1', 'DISABLE_AUTOUPDATER': '1', 'DISABLE_ERROR_REPORTING': '1'}
         if host.WINDOWS:
