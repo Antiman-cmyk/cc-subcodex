@@ -194,8 +194,8 @@ def long_command_default(c: Case):
 def background_command_default(c: Case):
     c.plain()
     # Codex stops waiting on its command after 2 s (on Windows after 10 s at the least) and says something, then
-    # waits on it to its end.
-    command = sh('for i in 1 2 3; do echo tick $i; sleep 2; done; echo END', '1..3 | ForEach-Object { echo "tick $_"; Start-Sleep -Seconds 6 }; echo END')
+    # waits on it to its end, which comes less than 10 s later: the row of a longer wait has another title.
+    command = sh('for i in 1 2 3; do echo tick $i; sleep 2; done; echo END', '1..3 | ForEach-Object { echo "tick $_"; Start-Sleep -Seconds 5 }; echo END')
     s = claude(c, [codex_task('Tick three times.')], [[run_for(command, 2000)], lambda body: [note('It ticks.'), *wait_on(body, 30000)], answer('Ticked.')])
     rows = [call for call in s.calls(COMMAND_ROW) if 'tick' in str(call['input'].get('command'))]
     c.check(len(rows) == 2, f'the command has two rows ({rows})')
